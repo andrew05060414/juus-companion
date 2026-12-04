@@ -120,6 +120,7 @@ class NativeChatHandler(BaseHTTPRequestHandler):
                     character_id=str(payload.get("character_id", "")),
                     user_text=str(payload.get("message", "")),
                     include_context=bool(payload.get("include_context")),
+                    base_model_id=str(payload.get("model_id", "")) or None,
                 )
                 self._send_json(
                     {"results": {key: _jsonable(value) for key, value in results.items()}}

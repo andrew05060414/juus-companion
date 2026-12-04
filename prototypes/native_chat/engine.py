@@ -125,6 +125,29 @@ class LocalChatEngine:
         user_text: str,
         include_context: bool = False,
     ) -> EngineReply:
+        return self._send(
+            character_id=character_id,
+            model_id=model_id,
+            user_text=user_text,
+            include_context=include_context,
+            prompt_history=None,
+        )
+
+    def _send(
+        self,
+        *,
+        character_id: str,
+        model_id: str,
+        user_text: str,
+        include_context: bool,
+        prompt_history: tuple[dict[str, str], ...] | None,
+    ) -> EngineReply:
+        """Send one turn and record it in the ``(character_id, model_id)`` lane.
+
+        ``prompt_history`` overrides the history placed in the prompt (used by
+        ``compare`` so every model sees one shared snapshot); ``None`` means the
+        lane's own history window, which is the single-chat behavior.
+        """
         persona = self._persona(character_id)
         profile = self._profile(model_id)
         text = user_text.strip()
@@ -132,6 +155,8 @@ class LocalChatEngine:
             raise ValueError("message cannot be empty")
         key = (character_id, model_id)
         history = self._histories.setdefault(key, [])
+        if prompt_history is None:
+            prompt_history = _history_window(history)
         user_row = {
             "role": "user",
             "content": text,
@@ -140,7 +165,7 @@ class LocalChatEngine:
         }
         prompt = build_messages(
             persona,
-            history=_history_window(history),
+            history=prompt_history,
             user_text=text,
             context=self.context if include_context else None,
         )
@@ -190,16 +215,30 @@ class LocalChatEngine:
         character_id: str,
         user_text: str,
         include_context: bool = False,
+        base_model_id: str | None = None,
     ) -> dict[str, EngineReply | EngineError]:
+        """Ask every model the same question over one shared history snapshot.
+
+        The snapshot is the history window of ``base_model_id`` (the lane the
+        user is looking at); without it, the first configured profile's lane.
+        It is taken once before any request starts, so all models receive an
+        identical message list and differences come from the model alone. Each
+        reply is still recorded in its own lane, as in single chat.
+        """
+        self._persona(character_id)
+        base_id = base_model_id or self.router.profiles[0].id
+        self._profile(base_id)
+        snapshot = _history_window(self._histories.get((character_id, base_id), []))
         results: dict[str, EngineReply | EngineError] = {}
         with ThreadPoolExecutor(max_workers=len(self.router.profiles)) as executor:
             futures = {
                 executor.submit(
-                    self.send,
+                    self._send,
                     character_id=character_id,
                     model_id=profile.id,
                     user_text=user_text,
                     include_context=include_context,
+                    prompt_history=snapshot,
                 ): profile
                 for profile in self.router.profiles
             }
