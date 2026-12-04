@@ -2,7 +2,7 @@
 
 [English Documentation](README_EN.md) ｜ [中文说明](README.md)
 
-> 创建日期：2026-09-27 ｜ 最后更新：2026-11-27 ｜ 版本：v0.3（本地单聊原型纠偏）
+> 创建日期：2026-09-27 ｜ 最后更新：2026-12-04 ｜ 版本：v0.4（冻结状态与当前入口同步）
 
 一个“会主动找你聊天”的碧蓝航线同人陪伴 AI：每位舰娘都是独立的聊天成员，可以单聊，也可以几个人在小群里像游戏里的「啾信」一样自然交流；她们会按自己的节奏发消息、发 JUUs 动态、提醒你的日程，通知必达，历史可查。
 
@@ -43,8 +43,8 @@
 
 | 目录 | 模块内容 | 许可证 | 状态 |
 |---|---|:---:|:---:|
-| `server/` | 啾信大脑：角色注册表、会话、群聊导演、主动调度、投递账本、推送 | AGPL-3.0 | 架构与接口已定稿，骨架就绪 |
-| `pipeline/` | 人设流水线底座：注册表、抽取、质检与导出器 | AGPL-3.0 | 酒馆角色卡端到端生成入口已冻结 |
+| `server/` | 啾信大脑：角色注册表、会话、群聊导演、主动调度、投递账本、推送 | AGPL-3.0 | 架构方向已定；接口为 0.2.2-draft 草案，骨架就绪 |
+| `pipeline/` | 人设流水线底座：注册表、抽取、质检与导出器 | AGPL-3.0 | 批量 SillyTavern 角色卡生成入口已按 2026-11-26 冻结 |
 | `deploy/` | 开源自部署：Docker Compose 模板、环境变量配置、ntfy 必达推送 | AGPL-3.0 | 模板与指南完备 |
 | `adapters/` | 外部适配层：AstrBot 插件、Chronicle 记忆系统集成 | AGPL-3.0 | 规划中 |
 | `app-android/` | Android 原生客户端（fork 自 [oneroomlife/blyy](https://github.com/oneroomlife/blyy)） | GPL-3.0 | 源码审计完成，待集成接入 |
@@ -70,13 +70,15 @@ cp .env.example .env
 
 编辑 `.env`，配置本地大模型网关地址与 API 密钥。
 
-### 本地试聊 3 位主力角色
+### 当前入口：本地试聊 3 位主力角色
+
+当前执行入口是贝尔法斯特、企业、胡滕 3 位角色的本地单聊试聊。
 
 ```powershell
 .\start-native-chat.ps1
 ```
 
-该原型只覆盖贝尔法斯特、企业、胡滕 3 位角色，验证去酒馆腔后的微信式短气泡单聊与双模型对照。配置、冻结边界和验证命令见 [docs/native-chat-prototype.md](docs/native-chat-prototype.md)。
+该原型验证去酒馆腔后的微信式短气泡单聊与双模型对照。配置、冻结边界和验证命令见 [docs/native-chat-prototype.md](docs/native-chat-prototype.md)。
 
 ### 自动化测试与开源守卫门禁
 
@@ -117,7 +119,7 @@ uv run pytest tests/test_batch.py tests/test_e2e_pipeline.py tests/test_exporter
 
 ## 私有化部署（Self-Hosting）
 
-完整部署指南请参阅 [deploy/README.md](deploy/README.md)。
+完整部署指南请参阅 [deploy/README.md](deploy/README.md)。`deploy/` 目前是后续 M1 大脑服务的自部署模板，服务镜像仍在建设中。镜像就绪后按指南启动：
 
 ```sh
 cd deploy
