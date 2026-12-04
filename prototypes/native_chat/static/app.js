@@ -179,6 +179,16 @@ function payload(message, session) {
   };
 }
 
+async function renderReplyOrRefresh(reply, session, startViewSeq) {
+  if (state.viewSeq !== startViewSeq) {
+    await loadHistory({ clearBeforeFetch: false });
+    return;
+  }
+  if (reply) {
+    await appendAssistantBubbles(reply.bubbles, reply.model_label, new Date().toISOString(), session, startViewSeq);
+  }
+}
+
 async function sendChat(message, session) {
   const startViewSeq = state.viewSeq;
   if (sessionMatches(session)) appendUser(message);
@@ -190,11 +200,7 @@ async function sendChat(message, session) {
   const data = await response.json();
   if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
   if (!sessionMatches(session)) return;
-  if (state.viewSeq !== startViewSeq) {
-    await loadHistory({ clearBeforeFetch: false });
-    return;
-  }
-  await appendAssistantBubbles(data.reply.bubbles, data.reply.model_label, new Date().toISOString(), session, startViewSeq);
+  await renderReplyOrRefresh(data.reply, session, startViewSeq);
 }
 
 function compareCard(result) {
@@ -230,6 +236,7 @@ function compareCard(result) {
 }
 
 async function sendCompare(message, session) {
+  const startViewSeq = state.viewSeq;
   if (sessionMatches(session)) appendUser(message);
   const panel = $('#compare-panel');
   const results = $('#compare-results');
@@ -252,7 +259,7 @@ async function sendCompare(message, session) {
   results.innerHTML = '';
   for (const result of Object.values(data.results || {})) results.appendChild(compareCard(result));
   const current = data.results?.[session.modelId];
-  if (current?.ok) await appendAssistantBubbles(current.bubbles, current.model_label, new Date().toISOString(), session);
+  await renderReplyOrRefresh(current?.ok ? current : null, session, startViewSeq);
 }
 
 function enqueue(kind) {
