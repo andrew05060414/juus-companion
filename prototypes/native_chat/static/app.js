@@ -3,6 +3,7 @@ const state = {
   models: [],
   personaId: null,
   modelId: null,
+  viewSeq: 0,
   queue: Promise.resolve(),
 };
 
@@ -61,8 +62,12 @@ function sessionMatches(session) {
   return state.personaId === session.personaId && state.modelId === session.modelId;
 }
 
-async function appendAssistantBubbles(bubbles, label, at, session) {
-  if (!sessionMatches(session)) return;
+function viewMatches(session, viewSeq) {
+  return state.viewSeq === viewSeq && sessionMatches(session);
+}
+
+async function appendAssistantBubbles(bubbles, label, at, session, expectedViewSeq = state.viewSeq) {
+  if (!viewMatches(session, expectedViewSeq)) return;
   const typing = document.createElement('div');
   typing.className = 'typing';
   typing.textContent = '正在输入…';
@@ -70,14 +75,14 @@ async function appendAssistantBubbles(bubbles, label, at, session) {
   scrollBottom();
   await new Promise((resolve) => setTimeout(resolve, 260));
   typing.remove();
-  if (!sessionMatches(session)) return;
+  if (!viewMatches(session, expectedViewSeq)) return;
   for (const item of bubbles) {
-    if (!sessionMatches(session)) return;
+    if (!viewMatches(session, expectedViewSeq)) return;
     timeline.appendChild(bubbleRow(item.text, 'assistant'));
     scrollBottom();
     await new Promise((resolve) => setTimeout(resolve, 160));
   }
-  if (!sessionMatches(session)) return;
+  if (!viewMatches(session, expectedViewSeq)) return;
   timeline.appendChild(metaRow(`${label || ''} ${timeLabel(at)}`.trim(), 'assistant'));
   const metas = timeline.querySelectorAll('.meta.user');
   if (metas.length) metas[metas.length - 1].textContent = `${timeLabel(at)} 已读`;
@@ -142,13 +147,16 @@ function renderContext(context) {
   }
 }
 
-async function loadHistory() {
+async function loadHistory({ clearBeforeFetch = true } = {}) {
   if (!state.personaId || !state.modelId) return;
+  const viewSeq = ++state.viewSeq;
   const session = snapshotSession();
-  timeline.innerHTML = '<div class="day-divider">今天</div>';
+  if (clearBeforeFetch) {
+    timeline.innerHTML = '<div class="day-divider">今天</div>';
+  }
   const response = await fetch(`/api/history?character_id=${encodeURIComponent(session.personaId)}&model_id=${encodeURIComponent(session.modelId)}`);
   const data = await response.json();
-  if (!sessionMatches(session)) return;
+  if (!viewMatches(session, viewSeq)) return;
   timeline.innerHTML = '<div class="day-divider">今天</div>';
   for (const item of data.items || []) {
     if (item.role === 'user') {
@@ -172,6 +180,7 @@ function payload(message, session) {
 }
 
 async function sendChat(message, session) {
+  const startViewSeq = state.viewSeq;
   if (sessionMatches(session)) appendUser(message);
   const response = await fetch('/api/chat', {
     method: 'POST',
@@ -180,7 +189,12 @@ async function sendChat(message, session) {
   });
   const data = await response.json();
   if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
-  await appendAssistantBubbles(data.reply.bubbles, data.reply.model_label, new Date().toISOString(), session);
+  if (!sessionMatches(session)) return;
+  if (state.viewSeq !== startViewSeq) {
+    await loadHistory({ clearBeforeFetch: false });
+    return;
+  }
+  await appendAssistantBubbles(data.reply.bubbles, data.reply.model_label, new Date().toISOString(), session, startViewSeq);
 }
 
 function compareCard(result) {
