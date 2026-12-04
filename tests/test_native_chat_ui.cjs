@@ -63,7 +63,7 @@ class FakeElement {
   }
 }
 
-function createHarness({ onChat, onHistory }) {
+function createHarness({ onChat, onCompare, onHistory }) {
   const nodes = new Map();
   const timers = [];
   const document = {
@@ -83,6 +83,11 @@ function createHarness({ onChat, onHistory }) {
     if (url === '/api/chat') {
       const body = JSON.parse(options.body);
       const response = await onChat(body);
+      return { ok: true, json: async () => response };
+    }
+    if (url === '/api/compare') {
+      const body = JSON.parse(options.body);
+      const response = await onCompare(body);
       return { ok: true, json: async () => response };
     }
     if (url.startsWith('/api/history')) {
@@ -109,11 +114,13 @@ function createHarness({ onChat, onHistory }) {
   const timeline = () => nodes.get('#timeline');
   const counts = () => {
     const children = timeline().children;
+    const compareChildren = nodes.get('#compare-results')?.children || [];
     return {
       userRows: children.filter((node) => node.className === 'row user').length,
       assistantRows: children.filter((node) => node.className === 'row assistant').length,
       userMetas: children.filter((node) => node.className === 'meta user').map((node) => node.textContent),
       assistantMetas: children.filter((node) => node.className === 'meta assistant').map((node) => node.textContent),
+      compareCards: compareChildren.filter((node) => node.className === 'compare-card').length,
     };
   };
 
@@ -304,6 +311,215 @@ async function testDelayedReplyWhileViewingAnotherSession() {
   assert.equal(stats.assistantRows, 0, 'unrelated session does not receive delayed reply');
 }
 
+async function testNormalCompareSend() {
+  const harness = createHarness({
+    onCompare: async () => ({
+      results: {
+        sonnet: {
+          model_id: 'sonnet',
+          model_label: 'Sonnet',
+          configured: true,
+          ok: true,
+          elapsed_ms: 120,
+          bubbles: [{ text: 'sonnet compare reply' }],
+        },
+        'gemini-carbon': {
+          model_id: 'gemini-carbon',
+          model_label: 'Gemini',
+          configured: true,
+          ok: true,
+          elapsed_ms: 95,
+          bubbles: [{ text: 'gemini compare reply' }],
+        },
+      },
+    }),
+    onHistory: async () => ({ items: [] }),
+  });
+
+  const pending = harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; sendCompare('hello compare', snapshotSession())");
+  await harness.flushAllTimers();
+  await pending;
+
+  const stats = harness.counts();
+  assert.equal(stats.userRows, 1, 'normal compare renders one user bubble');
+  assert.equal(stats.assistantRows, 1, 'normal compare renders current model assistant bubble once');
+  assert.equal(stats.compareCards, 2, 'normal compare renders cards for both models');
+}
+
+async function testDelayedCompareReplyAfterSwitchAwayAndBackWithHistoryPopulated() {
+  let resolveCompare;
+  const harness = createHarness({
+    onCompare: () => new Promise((resolve) => { resolveCompare = resolve; }),
+    onHistory: async (characterId) => ({
+      items: characterId === 'belfast'
+        ? [
+            { role: 'user', text: 'compare user', at: '2026-12-04T10:00:00Z' },
+            { role: 'assistant', bubbles: ['fast lane assistant'], model_id: 'sonnet', at: '2026-12-04T10:00:01Z' },
+          ]
+        : [],
+    }),
+  });
+
+  const pending = harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; sendCompare('compare user', snapshotSession())");
+  await harness.evaluate("state.personaId='enterprise'; loadHistory()");
+  await harness.evaluate("state.personaId='belfast'; loadHistory()");
+  assert.equal(harness.counts().assistantRows, 1, 'reloaded history already renders one assistant bubble');
+
+  resolveCompare({
+    results: {
+      sonnet: {
+        model_id: 'sonnet',
+        model_label: 'Sonnet',
+        configured: true,
+        ok: true,
+        elapsed_ms: 110,
+        bubbles: [{ text: 'fast lane assistant' }],
+      },
+      'gemini-carbon': {
+        model_id: 'gemini-carbon',
+        model_label: 'Gemini',
+        configured: true,
+        ok: true,
+        elapsed_ms: 210,
+        bubbles: [{ text: 'slow lane assistant' }],
+      },
+    },
+  });
+  await harness.flushAllTimers();
+  await pending;
+
+  const stats = harness.counts();
+  assert.equal(stats.userRows, 1, 'history and pending compare share one user bubble');
+  assert.equal(stats.assistantRows, 1, 'history and pending compare response represent the same turn');
+  assert.equal(stats.compareCards, 2, 'compare panel updates both model cards after returning');
+}
+
+async function testDelayedCompareReplyAfterEarlySwitchBackBeforeHistoryHasAssistant() {
+  let resolveCompare;
+  const histories = {
+    belfast: [{ role: 'user', text: 'early compare switch', at: '2026-12-04T10:00:00Z' }],
+    enterprise: [],
+  };
+
+  const harness = createHarness({
+    onCompare: () => new Promise((resolve) => { resolveCompare = resolve; }),
+    onHistory: async (characterId) => ({ items: histories[characterId] || [] }),
+  });
+
+  const pending = harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; sendCompare('early compare switch', snapshotSession())");
+  await harness.evaluate("state.personaId='enterprise'; loadHistory()");
+  await harness.evaluate("state.personaId='belfast'; loadHistory()");
+  assert.equal(harness.counts().assistantRows, 0, 'assistant bubble has not appeared before server records compare reply');
+
+  histories.belfast.push({
+    role: 'assistant',
+    bubbles: ['compare arrived after switch back'],
+    model_id: 'sonnet',
+    at: '2026-12-04T10:00:02Z',
+  });
+  resolveCompare({
+    results: {
+      sonnet: {
+        model_id: 'sonnet',
+        model_label: 'Sonnet',
+        configured: true,
+        ok: true,
+        elapsed_ms: 130,
+        bubbles: [{ text: 'compare arrived after switch back' }],
+      },
+      'gemini-carbon': {
+        model_id: 'gemini-carbon',
+        model_label: 'Gemini',
+        configured: true,
+        ok: true,
+        elapsed_ms: 180,
+        bubbles: [{ text: 'other compare reply' }],
+      },
+    },
+  });
+  await harness.flushAllTimers();
+  await pending;
+
+  const stats = harness.counts();
+  assert.equal(stats.userRows, 1, 'early switch back during compare keeps one user bubble');
+  assert.equal(stats.assistantRows, 1, 'delayed compare reply renders once after returning early');
+  assert.equal(stats.compareCards, 2, 'compare panel populates after early switch back');
+}
+
+async function testSwitchAwayAndBackDuringCompareBubbleAnimation() {
+  const harness = createHarness({
+    onCompare: async () => ({
+      results: {
+        sonnet: {
+          model_id: 'sonnet',
+          model_label: 'Sonnet',
+          configured: true,
+          ok: true,
+          elapsed_ms: 100,
+          bubbles: [{ text: 'compare bubble one' }, { text: 'compare bubble two' }],
+        },
+        'gemini-carbon': {
+          model_id: 'gemini-carbon',
+          model_label: 'Gemini',
+          configured: true,
+          ok: true,
+          elapsed_ms: 140,
+          bubbles: [{ text: 'gemini bubble' }],
+        },
+      },
+    }),
+    onHistory: async (characterId) => ({
+      items: characterId === 'belfast'
+        ? [
+            { role: 'user', text: 'compare anim user', at: '2026-12-04T10:00:00Z' },
+            { role: 'assistant', bubbles: ['compare bubble one', 'compare bubble two'], model_id: 'sonnet', at: '2026-12-04T10:00:01Z' },
+          ]
+        : [],
+    }),
+  });
+
+  const pending = harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; sendCompare('compare anim user', snapshotSession())");
+  await harness.runNextTimer();
+  await harness.evaluate("state.personaId='enterprise'; loadHistory()");
+  await harness.evaluate("state.personaId='belfast'; loadHistory()");
+  await harness.flushAllTimers();
+  await pending;
+
+  const stats = harness.counts();
+  assert.equal(stats.userRows, 1, 'mid-animation compare switch back keeps one user bubble');
+  assert.equal(stats.assistantRows, 2, 'mid-animation compare switch back does not duplicate bubbles');
+}
+
+async function testDelayedCompareReplyWhileViewingAnotherSession() {
+  let resolveCompare;
+  const harness = createHarness({
+    onCompare: () => new Promise((resolve) => { resolveCompare = resolve; }),
+    onHistory: async () => ({ items: [] }),
+  });
+
+  const pending = harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; sendCompare('other compare session', snapshotSession())");
+  await harness.evaluate("state.personaId='enterprise'; loadHistory()");
+
+  resolveCompare({
+    results: {
+      sonnet: {
+        model_id: 'sonnet',
+        model_label: 'Sonnet',
+        configured: true,
+        ok: true,
+        elapsed_ms: 100,
+        bubbles: [{ text: 'belfast compare only' }],
+      },
+    },
+  });
+  await harness.flushAllTimers();
+  await pending;
+
+  const stats = harness.counts();
+  assert.equal(stats.userRows, 0, 'unrelated session does not receive prior compare user bubble');
+  assert.equal(stats.assistantRows, 0, 'unrelated session does not receive delayed compare reply');
+}
+
 async function main() {
   const cases = [
     ['normal single-turn send', testNormalSingleTurnSend],
@@ -312,6 +528,11 @@ async function main() {
     ['delayed reply after early switch back before history has assistant', testDelayedReplyAfterEarlySwitchBackBeforeHistoryHasAssistant],
     ['switch away and back during bubble animation', testSwitchAwayAndBackDuringBubbleAnimation],
     ['delayed reply while viewing another session', testDelayedReplyWhileViewingAnotherSession],
+    ['normal compare send', testNormalCompareSend],
+    ['delayed compare reply after switch away and back with history populated', testDelayedCompareReplyAfterSwitchAwayAndBackWithHistoryPopulated],
+    ['delayed compare reply after early switch back before history has assistant', testDelayedCompareReplyAfterEarlySwitchBackBeforeHistoryHasAssistant],
+    ['switch away and back during compare bubble animation', testSwitchAwayAndBackDuringCompareBubbleAnimation],
+    ['delayed compare reply while viewing another session', testDelayedCompareReplyWhileViewingAnotherSession],
   ];
 
   let failed = 0;
