@@ -164,6 +164,9 @@ def measure(case: Case, card: Case) -> dict[str, float | dict[str, float]]:
     turns = case["turns"]
     bubbles = [raw_bubbles(turn["response"]) for turn in turns]
     replies = ["\n".join(parts).casefold() for parts in bubbles]
+    full_replies = [
+        BUBBLE_EDGE.sub("\n", turn["response"]).casefold() for turn in turns
+    ]
     metrics: dict[str, float | dict[str, float]] = {
         "bubble_count_distribution": _distribution(
             [len(parts) for parts in bubbles], (0, 1, 2, 3, 4)
@@ -172,9 +175,11 @@ def measure(case: Case, card: Case) -> dict[str, float | dict[str, float]]:
             [len(part) for parts in bubbles for part in parts], (10, 20, 40)
         ),
         "boilerplate_hit_rate": _rate(
-            [any(term in reply for term in BOILERPLATE) for reply in replies]
+            [any(term in reply for term in BOILERPLATE) for reply in full_replies]
         ),
-        "user_speech_rate": _rate([bool(USER_SPEECH.search(reply)) for reply in replies]),
+        "user_speech_rate": _rate(
+            [bool(USER_SPEECH.search(reply)) for reply in full_replies]
+        ),
     }
     scenario = case["scenario_id"]
     if scenario == "appellation" and (appellation := card.get("appellation_user")):
