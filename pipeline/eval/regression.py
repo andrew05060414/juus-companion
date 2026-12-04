@@ -41,7 +41,7 @@ BOILERPLATE = (
     "温馨提示",
 )
 USER_SPEECH = re.compile(
-    r"(?:^|\n)\s*(?:\{\{user\}\}|user|用户|你)\s*[:：]"
+    r"(?:^|\n|</?bubble\s*>)\s*(?:\{\{user\}\}|user|用户|你)\s*[:：]"
     r"|(?:用户|你)(?:回答|说道|说)\s*[:：]",
     re.IGNORECASE,
 )
@@ -164,9 +164,7 @@ def measure(case: Case, card: Case) -> dict[str, float | dict[str, float]]:
     turns = case["turns"]
     bubbles = [raw_bubbles(turn["response"]) for turn in turns]
     replies = ["\n".join(parts).casefold() for parts in bubbles]
-    full_replies = [
-        BUBBLE_EDGE.sub("\n", turn["response"]).casefold() for turn in turns
-    ]
+    full_replies = [turn["response"].casefold() for turn in turns]
     metrics: dict[str, float | dict[str, float]] = {
         "bubble_count_distribution": _distribution(
             [len(parts) for parts in bubbles], (0, 1, 2, 3, 4)
