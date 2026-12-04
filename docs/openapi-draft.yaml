@@ -867,10 +867,17 @@ components:
         not:
           required: [acknowledged_at]
     AcknowledgedDelivery:
-      allOf:
-        - $ref: '#/components/schemas/Delivery'
-        - properties:
-            status: {const: acknowledged}
+      type: object
+      additionalProperties: false
+      description: 投递确认响应的公开投影；不包含推送目标、通道或供应商信息。
+      required: [id, device_id, message_id, status, created_at, acknowledged_at]
+      properties:
+        id: {$ref: '#/components/schemas/ResourceId'}
+        device_id: {$ref: '#/components/schemas/ResourceId'}
+        message_id: {$ref: '#/components/schemas/ResourceId'}
+        status: {const: acknowledged}
+        created_at: {$ref: '#/components/schemas/Timestamp'}
+        acknowledged_at: {$ref: '#/components/schemas/Timestamp'}
     DeliveryPage:
       type: object
       required: [items, next_cursor]

@@ -112,6 +112,23 @@ def test_sync_and_ack_have_distinct_states(contract, document, message):
     assert not ack.is_valid(queued | {"status": "acknowledged"})
 
 
+def test_delivery_ack_response_rejects_non_public_fields(contract, document):
+    path = "/v1/devices/{device_id}/deliveries/{delivery_id}/ack"
+    ack = contract(response(document, path, "put", "200"))
+    acknowledged = dict(
+        id="d",
+        device_id="dev",
+        message_id="msg-1",
+        status="acknowledged",
+        created_at=NOW,
+        acknowledged_at=NOW,
+    )
+
+    ack.validate(acknowledged)
+    for extra in ({"target": "push-routing-id"}, {"routing_hint": "internal-only"}):
+        assert not ack.is_valid(acknowledged | extra)
+
+
 @pytest.mark.parametrize(("index", "cursor"), [(0, "more"), (1, None)])
 def test_each_single_item_replacement_page_carries_tombstones(
     contract, document, message, index, cursor
