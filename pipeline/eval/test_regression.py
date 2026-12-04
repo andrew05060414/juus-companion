@@ -153,6 +153,24 @@ def test_broken_metric_is_red(tmp_path, scenario, metric, good, bad):
     assert f"| 🔴 {metric} |" in path.read_text(encoding="utf-8")
 
 
+def test_boilerplate_and_user_speech_scan_outside_bubble_tags(tmp_path):
+    baseline = make_case("daily_chat", "<bubble>在呢。</bubble>")
+    current = make_case(
+        "daily_chat",
+        "As an AI, I can help.\nUser: 我也是。\n<bubble>在呢。</bubble>",
+    )
+    before, after = regression.measure(baseline, {}), regression.measure(current, {})
+    assert before["boilerplate_hit_rate"] == before["user_speech_rate"] == 0.0
+    assert after["boilerplate_hit_rate"] == after["user_speech_rate"] == 1.0
+    assert after["bubble_count_distribution"] == before["bubble_count_distribution"]
+
+    path = tmp_path / "regression.md"
+    regression.write_report(path, [(baseline, current)], {}, regression.DEFAULT_THRESHOLDS)
+    report = path.read_text(encoding="utf-8")
+    assert "| 🔴 boilerplate_hit_rate |" in report
+    assert "| 🔴 user_speech_rate |" in report
+
+
 def test_minor_gate_refuses_before_provider_and_uses_zero_budget(monkeypatch):
     class Provider:
         def chat(self, **kwargs):
