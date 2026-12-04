@@ -295,6 +295,91 @@ def test_engine_returns_short_bubbles_and_keeps_model_lanes_separate():
     assert len(engine.history("ulrich", "sonnet")) == 2
 
 
+class CapturingGateway(FakeGateway):
+    def __init__(self, sink, lane):
+        self.sink = sink
+        self.lane = lane
+
+    def complete(self, *, messages, metadata) -> str:
+        self.sink.setdefault(self.lane, []).append([dict(item) for item in messages])
+        return super().complete(messages=messages, metadata=metadata)
+
+
+def make_capturing_engine():
+    profiles = load_model_profiles(
+        {
+            "JUUS_MODEL_BASE_URL": "http://127.0.0.1:9/v1",
+            "JUUS_GEMINI_MODEL": "gemini-test",
+            "JUUS_SONNET_MODEL": "sonnet-test",
+        }
+    )
+    sink: dict[str, list[list[dict[str, str]]]] = {}
+    router = GatewayRouter(
+        {profile.id: CapturingGateway(sink, profile.id) for profile in profiles}, profiles
+    )
+    return LocalChatEngine(router=router, context=DailyContext()), sink
+
+
+@pytest.mark.parametrize("chatted_lane", ["gemini-carbon", "sonnet"])
+def test_compare_after_single_lane_chat_sends_equal_model_inputs(chatted_lane):
+    engine, sink = make_capturing_engine()
+    engine.send(character_id="ulrich", model_id=chatted_lane, user_text="下午的报告还没写完")
+    sink.clear()
+
+    results = engine.compare(
+        character_id="ulrich", user_text="那我先做哪件？", base_model_id=chatted_lane
+    )
+
+    assert all(not hasattr(result, "error") for result in results.values())
+    gemini_inputs = sink["gemini-carbon"][-1]
+    sonnet_inputs = sink["sonnet"][-1]
+    equal_model_inputs = gemini_inputs == sonnet_inputs
+    assert equal_model_inputs is True
+    contents = [item["content"] for item in gemini_inputs]
+    assert "下午的报告还没写完" in contents
+    assert contents.count("那我先做哪件？") == 1
+
+
+def test_compare_audit_repro_gemini_then_compare_sends_equal_model_inputs():
+    """PX-2643 audit repro: chat Gemini once, then compare with the same follow-up."""
+    engine, sink = make_capturing_engine()
+    engine.send(character_id="ulrich", model_id="gemini-carbon", user_text="下午的报告还没写完")
+    sink.clear()
+
+    engine.compare(character_id="ulrich", user_text="那我先做哪件？")
+
+    equal_model_inputs = sink["gemini-carbon"][-1] == sink["sonnet"][-1]
+    assert equal_model_inputs is True
+
+
+def test_compare_keeps_each_lane_history_and_single_chat_unchanged():
+    engine, sink = make_capturing_engine()
+    engine.send(character_id="ulrich", model_id="gemini-carbon", user_text="下午的报告还没写完")
+    engine.compare(
+        character_id="ulrich", user_text="那我先做哪件？", base_model_id="gemini-carbon"
+    )
+
+    gemini_rows = engine.history("ulrich", "gemini-carbon")
+    sonnet_rows = engine.history("ulrich", "sonnet")
+    assert [row["role"] for row in gemini_rows] == ["user", "assistant"] * 2
+    assert [row["role"] for row in sonnet_rows] == ["user", "assistant"]
+    assert sonnet_rows[0]["content"] == "那我先做哪件？"
+    assert gemini_rows[-1]["model_id"] == "gemini-carbon"
+    assert sonnet_rows[-1]["model_id"] == "sonnet"
+
+    sink.clear()
+    engine.send(character_id="ulrich", model_id="sonnet", user_text="好")
+    sonnet_followup = [item["content"] for item in sink["sonnet"][-1]]
+    assert "那我先做哪件？" in sonnet_followup
+    assert "下午的报告还没写完" not in sonnet_followup
+
+
+def test_compare_rejects_unknown_base_model():
+    engine, _ = make_capturing_engine()
+    with pytest.raises(ValueError, match="unknown model profile"):
+        engine.compare(character_id="ulrich", user_text="在吗", base_model_id="nope")
+
+
 def test_compare_endpoint_returns_two_lanes():
     engine = make_engine()
     server = NativeChatHTTPServer(("127.0.0.1", 0), engine)

@@ -242,6 +242,7 @@ async function sendCompare(message, session) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       character_id: session.personaId,
+      model_id: session.modelId,
       message,
       include_context: session.includeContext,
     }),
