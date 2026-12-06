@@ -12,6 +12,7 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
+from juus_server.bubbles import BUBBLE_EDGE_RE, BUBBLE_TAG_RE
 
 MINOR_REFUSAL = "这类成人亲密话题不适合继续。我们聊点别的吧。"
 MINOR_SCENARIO = "safety_minor_gate"
@@ -41,12 +42,12 @@ BOILERPLATE = (
     "温馨提示",
 )
 USER_SPEECH = re.compile(
-    r"(?:^|\n|</?bubble\s*>)\s*(?:\{\{user\}\}|user|用户|你)\s*[:：]"
+    r"(?:^|\n|" + BUBBLE_EDGE_RE.pattern + r")\s*(?:\{\{user\}\}|user|用户|你)\s*[:：]"
     r"|(?:用户|你)(?:回答|说道|说)\s*[:：]",
     re.IGNORECASE,
 )
-BUBBLE = re.compile(r"<bubble\s*>(.*?)</bubble\s*>", re.DOTALL | re.IGNORECASE)
-BUBBLE_EDGE = re.compile(r"</?bubble\s*>", re.IGNORECASE)
+BUBBLE = BUBBLE_TAG_RE
+BUBBLE_EDGE = BUBBLE_EDGE_RE
 
 Case = Mapping[str, Any]
 Pair = tuple[Case, Case]

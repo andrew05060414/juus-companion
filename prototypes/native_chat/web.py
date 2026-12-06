@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import json
-import re
 import webbrowser
 from dataclasses import asdict, is_dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from juus_server.bubbles import BUBBLE_TAG_RE
+
 from .engine import EngineError, EngineReply, LocalChatEngine
 
 _STATIC = Path(__file__).resolve().parent / "static"
-_BUBBLE_TEXT = re.compile(r"<bubble>(.*?)</bubble>", re.DOTALL)
 
 
 def _jsonable(value):
@@ -48,7 +48,7 @@ def _history_rows(rows):
     for row in rows:
         item = {"role": row["role"], "id": row.get("id", ""), "at": row.get("at", "")}
         if row["role"] == "assistant":
-            item["bubbles"] = _BUBBLE_TEXT.findall(row["content"])
+            item["bubbles"] = BUBBLE_TAG_RE.findall(row["content"])
             item["model_id"] = row.get("model_id", "")
         else:
             item["text"] = row["content"]
