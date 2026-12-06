@@ -37,26 +37,18 @@ def classify_ship_category(
 ) -> str:
     """Classify a ship group into 'playable', 'retrofit_form', or 'special_90xxx'.
 
-    - retrofit_form: name contains '.改', '·改', or 'Retrofit' (stat placeholder;
-      voicelines belong to the original ship group).
-    - special_90xxx: groups in SPECIAL_90XXX_RANGE (NPC, drill,
-      simulation, boss mirrors).
-      EXCEPTION (F-5): Vichya Dominion (nationality 9 / faction_key 'vichya_dominion')
-      uses 90101-90701, 99901, 99902 for 24 real playable ships with full independent
-      voicelines (propose, feeling5, etc.). These 24 Vichya ships are classified
-      as 'playable'. Non-playable 90xxx (such as 90080 Mogador NPC mirror or other
-      mirror groups without independent voicelines) remain 'special_90xxx'.
-    - playable: everything else (independent playable characters).
+    Retrofit forms are stat placeholders whose names contain '.改', '·改', or
+    'Retrofit'. Groups in SPECIAL_90XXX_RANGE stay special unless they are
+    Vichya Dominion and independent voicelines were found. Missing voiceline
+    evidence does not promote a group.
     """
     if _is_retrofit_form(name_cn, name_en):
         return "retrofit_form"
 
     if ship_group in SPECIAL_90XXX_RANGE:
         is_vichya = faction_key in ("vichya_dominion", "9")
-        if is_vichya:
-            if has_voicelines is not None:
-                return "playable" if has_voicelines else "special_90xxx"
-            return "playable" if ship_group != 90080 else "special_90xxx"
+        if is_vichya and has_voicelines:
+            return "playable"
         return "special_90xxx"
 
     return "playable"
