@@ -402,3 +402,13 @@ def test_vichya_90xxx_count_computed_dynamically(tmp_path: Path):
     assert "1 Vichya Dominion" in manifest.filtering_rules["category_rules"]["playable"]
     assert "24" not in manifest.filtering_rules["category_rules"]["special_90xxx"]
     assert "24" not in manifest.filtering_rules["category_rules"]["playable"]
+
+
+def test_special_90xxx_bounds_are_not_retyped():
+    """d19810b named SPECIAL_90XXX_RANGE; b5205b6 copied `90000 <= g < 100000` and left it unused."""
+    source = (Path(__file__).resolve().parents[1] / "pipeline" / "reconcile.py").read_text(
+        encoding="utf-8"
+    )
+    assert source.count("90000") == 1
+    assert source.count("100000") == 1
+    assert "in SPECIAL_90XXX_RANGE" in source
