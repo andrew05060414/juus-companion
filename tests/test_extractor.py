@@ -8,8 +8,6 @@ from pathlib import Path
 from pipeline.extractor.aggregator import RawDataAggregator
 from pipeline.extractor.models import (
     CharacterRawMaterial,
-    ChatLine,
-    JUUsChatTopic,
     VoiceLine,
 )
 from pipeline.extractor.rules import merge_variants

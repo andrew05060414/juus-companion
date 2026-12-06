@@ -11,7 +11,6 @@ from pipeline.config import BATCH_1_SHIPS, NATIONALITY_MAP, ShipTargetConfig
 from pipeline.extractor.models import (
     CharacterRawMaterial,
     ChatLine,
-    ExtractionStats,
     JUUsChatTopic,
     JUUsComment,
     JUUsPost,

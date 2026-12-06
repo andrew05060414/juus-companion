@@ -22,12 +22,11 @@ from pipeline.exporter.astrbot import export_astrbot_persona, export_astrbot_per
 from pipeline.exporter.brain import export_juus_brain_format
 from pipeline.exporter.sillytavern import export_sillytavern_card, export_standalone_lorebook
 from pipeline.extractor.aggregator import RawDataAggregator
-from pipeline.extractor.models import CharacterRawMaterial
 from pipeline.fetcher.client import Fetcher
 from pipeline.generator.builder import PersonaBuilder
 from pipeline.generator.llm_client import LLMClient
 from pipeline.generator.lorebook import assemble_three_layer_lorebook
-from pipeline.validator.reporter import CharacterValidator, QAReport
+from pipeline.validator.reporter import CharacterValidator
 
 logging.basicConfig(
     level=logging.INFO,
