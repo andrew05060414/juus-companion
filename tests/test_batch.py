@@ -302,3 +302,103 @@ def test_classify_ship_category_f5_vichya_and_fictional():
         ship_group=10117, name_cn="拉菲", name_en="Laffey",
         faction_key="eagle_union", has_voicelines=True,
     ) == "playable"
+
+
+def test_nationality_11_included_as_playable(tmp_path: Path):
+    """Verify F-7: nationality=11 (Kingdom of Tulipa) ships with rarity, limit-break rows,
+    and propose/feeling5 lines enter playable, while 90xxx mirrors stay special_90xxx."""
+    from pipeline.config import NATIONALITY_MAP
+    from pipeline.reconcile import build_manifest_data
+
+    cn_stats = tmp_path / "CN" / "sharecfgdata" / "ship_data_statistics.json"
+    cn_words = tmp_path / "CN" / "sharecfgdata" / "ship_skin_words.json"
+    _write_stats(
+        cn_stats,
+        {
+            # Two limit-break / star rows (升星行) for the same fictional ship_group 11999
+            "119991": {
+                "id": 119991, "name": "虚构郁金舰", "english_name": "Fictional Tulipa",
+                "nationality": 11, "type": 2, "rarity": 5,
+            },
+            "119992": {
+                "id": 119992, "name": "虚构郁金舰", "english_name": "Fictional Tulipa",
+                "nationality": 11, "type": 2, "rarity": 5,
+            },
+            # 90xxx simulation mirror with nationality=11 (no voicelines) -> special_90xxx
+            "909981": {
+                "id": 909981, "name": "虚构郁金镜像", "english_name": "simulation",
+                "nationality": 11, "type": 2, "rarity": 5,
+            },
+        },
+    )
+    _write_stats(
+        cn_words,
+        {
+            "119990": {
+                "login": "虚构郁金舰报到。",
+                "feeling5": "与指挥官的羁绊。",
+                "propose": "虚构誓约台词。",
+            }
+        },
+    )
+
+    assert 11 in PLAYABLE_NATIONALITIES
+    assert NATIONALITY_MAP[11]["key"] == "kingdom_of_tulipa"
+    assert NATIONALITY_MAP[11]["english_name"] == "Kingdom of Tulipa"
+
+    manifest = build_manifest_data(tmp_path)
+    entries = {s.ship_group: s for s in manifest.ships}
+
+    assert 11999 in entries
+    assert entries[11999].category == "playable"
+    assert entries[11999].faction_key == "kingdom_of_tulipa"
+    assert entries[11999].faction_cn == "郁金王国"
+    assert 90998 in entries
+    assert entries[90998].category == "special_90xxx"
+    assert manifest.playable_count == 1
+    assert manifest.special_90xxx_count == 1
+    assert 11 in manifest.filtering_rules["playable_nationalities"]
+    assert 11 not in manifest.filtering_rules["excluded_nationalities"]
+
+
+def test_vichya_90xxx_count_computed_dynamically(tmp_path: Path):
+    """Verify F-8: explanations and filtering_rules report actual Vichya 90xxx playable count."""
+    from pipeline.reconcile import build_manifest_data
+
+    cn_stats = tmp_path / "CN" / "sharecfgdata" / "ship_data_statistics.json"
+    cn_words = tmp_path / "CN" / "sharecfgdata" / "ship_skin_words.json"
+    _write_stats(
+        cn_stats,
+        {
+            # 1 Vichya 90xxx ship with voicelines -> playable
+            "909911": {
+                "id": 909911, "name": "虚构维希舰", "english_name": "Fictional Vichya",
+                "nationality": 9, "type": 5, "rarity": 6,
+            },
+            # 1 Vichya 90xxx mirror without voicelines -> special_90xxx
+            "909921": {
+                "id": 909921, "name": "虚构维希镜像", "english_name": "Fictional Vichya Mirror",
+                "nationality": 9, "type": 1, "rarity": 4,
+            },
+        },
+    )
+    _write_stats(
+        cn_words,
+        {
+            "909910": {
+                "login": "虚构维希报到。",
+                "feeling5": "虚构好感台词。",
+                "propose": "虚构誓约台词。",
+            }
+        },
+    )
+
+    manifest = build_manifest_data(tmp_path)
+    assert manifest.playable_count == 1
+    assert manifest.special_90xxx_count == 1
+    assert "1 组" in manifest.reconciliation_explanations.count_881
+    assert "24 组" not in manifest.reconciliation_explanations.count_881
+    assert "1 Vichya Dominion" in manifest.filtering_rules["category_rules"]["special_90xxx"]
+    assert "1 Vichya Dominion" in manifest.filtering_rules["category_rules"]["playable"]
+    assert "24" not in manifest.filtering_rules["category_rules"]["special_90xxx"]
+    assert "24" not in manifest.filtering_rules["category_rules"]["playable"]

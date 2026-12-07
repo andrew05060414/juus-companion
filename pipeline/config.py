@@ -146,7 +146,8 @@ BATCH_1_SHIPS: Dict[int, ShipTargetConfig] = {
 #   6=RN (Regia Marina) -> 撒丁帝国, 7=SN (Soviet Navy) -> 北方联合,
 #   8=FFNF (Free French) -> 自由鸢尾, 9=MNF (Vichy French) -> 维希教廷.
 # NOTE: an earlier version of this map had 6/7/8/9 permuted; fixed per data.
-NATIONALITY_MAP: Dict[int, Dict[str, str]] = {    1: {"key": "eagle_union", "name": "白鹰", "english_name": "Eagle Union"},
+NATIONALITY_MAP: Dict[int, Dict[str, str]] = {
+    1: {"key": "eagle_union", "name": "白鹰", "english_name": "Eagle Union"},
     2: {"key": "royal_navy", "name": "皇家", "english_name": "Royal Navy"},
     3: {"key": "sakura_empire", "name": "重樱", "english_name": "Sakura Empire"},
     4: {"key": "iron_blood", "name": "铁血", "english_name": "Iron Blood"},
@@ -155,6 +156,7 @@ NATIONALITY_MAP: Dict[int, Dict[str, str]] = {    1: {"key": "eagle_union", "nam
     7: {"key": "northern_parliament", "name": "北方联合", "english_name": "Northern Parliament"},
     8: {"key": "iris_libre", "name": "自由鸢尾", "english_name": "Iris Libre"},
     9: {"key": "vichya_dominion", "name": "维希教廷", "english_name": "Vichya Dominion"},
+    11: {"key": "kingdom_of_tulipa", "name": "郁金王国", "english_name": "Kingdom of Tulipa"},
     97: {"key": "meta_faction", "name": "META", "english_name": "META"},
 }
 
@@ -197,10 +199,10 @@ SHIP_TYPE_MAP: Dict[int, str] = {
     24: "风帆战舰",
 }
 
-# Playable ship nationalities: 9 factions + META(97).
-# Excluded: 98 (Bulin enhancement material), 96/99/101-115 (collab ships,
-# handled separately), siren units.
-PLAYABLE_NATIONALITIES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 97}
+# Playable ship nationalities: 10 factions (1-9, 11 Kingdom of Tulipa) + META(97).
+# Excluded: 98 (Bulin enhancement material), 96/99/101-115 (Tempesta/siren/collab
+# ships, handled separately).
+PLAYABLE_NATIONALITIES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 97}
 
 
 def slugify_astrbot_id(english_name: str, ship_group: int) -> str:

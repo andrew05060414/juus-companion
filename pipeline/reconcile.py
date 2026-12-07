@@ -185,18 +185,20 @@ def _build_explanations(
     cn_primary_count: int,
     en_fallback_count: int,
     juus_stats: Dict[str, Any],
+    vichya_90xxx_playable_count: int = 0,
 ) -> ManifestExplanations:
+    nat_list = ", ".join(str(n) for n in sorted(PLAYABLE_NATIONALITIES))
     count_881 = (
         f"确定清单总数（{total} 位）= 去重合并后的全量「舰船组（ship_group）」条目数，"
         f"不等于「独立可玩角色」数。按分类拆解：{playable_count} 位是正常独立可玩角色；"
         f"{retrofit_form_count} 位是改装形态占位组（.改/·改/Retrofit，自身无独立语音表，"
         "台词挂在原舰 group 下）；"
         f"{special_90xxx_count} 位是 90000-99999 的特殊占位组（剧情 NPC / 演练镜像 / BOSS 镜像等，"
-        "其中 24 组维希教廷可玩舰如 90501 让·巴尔已按 nationality=9 与独立台词归入独立可玩角色）。"
+        f"其中 {vichya_90xxx_playable_count} 组维希教廷可玩舰如 90501 让·巴尔已按 nationality=9 与独立台词归入独立可玩角色）。"
         f"下游（PX-1207 / N3 / N7）若把 {total} 当「可玩角色总数」使用，应改用 {playable_count}。"
     )
     count_841 = (
-        f"CN 单表粗算数（{cn_primary_count} 位）：仅按 PLAYABLE_NATIONALITIES = {{1..9, 97}} 过滤 "
+        f"CN 单表粗算数（{cn_primary_count} 位）：仅按 PLAYABLE_NATIONALITIES = {{{nat_list}}} 过滤 "
         f"CN ship_data_statistics.json 并按 group 去重，少算了 {en_fallback_count} 位 "
         "CN 表暂缺、从 EN 表补充的新舰/专属形态。"
     )
@@ -288,6 +290,7 @@ def build_manifest_data(
     playable_count = 0
     retrofit_form_count = 0
     special_90xxx_count = 0
+    vichya_90xxx_playable_count = 0
 
     aggregator = RawDataAggregator(raw_dir=raw_dir)
     aggregator.load_tables()
@@ -317,6 +320,8 @@ def build_manifest_data(
             retrofit_form_count += 1
         else:
             playable_count += 1
+            if 90000 <= g < 100000 and cfg.faction_key in ("vichya_dominion", "9"):
+                vichya_90xxx_playable_count += 1
 
         ship_entries.append(
             ManifestShipEntry(
@@ -365,17 +370,26 @@ def build_manifest_data(
             cn_primary_count=cn_primary_count,
             en_fallback_count=en_fallback_count,
             juus_stats=juus_stats,
+            vichya_90xxx_playable_count=vichya_90xxx_playable_count,
         ),
         filtering_rules={
             "playable_nationalities": sorted(list(PLAYABLE_NATIONALITIES)),
             "excluded_nationalities": [98, 96, 99, 101, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115],
             "deduplication": "id // 10 (ship_group), first CN entry wins, missing falls back to EN",
             "meta_handling": "META ships (nationality 97) remain independent personas",
+            "tulipa_handling": "Kingdom of Tulipa ships (nationality 11) are included in playable_nationalities",
             "category_rules": {
-                "special_90xxx": "ship_group in 90000..99999 special placeholder groups (NPC, drill, simulation, boss mirrors); excludes 24 Vichya Dominion groups with independent voicelines which are classified as playable",
+                "special_90xxx": (
+                    "ship_group in 90000..99999 special placeholder groups (NPC, drill, simulation, boss mirrors); "
+                    f"excludes {vichya_90xxx_playable_count} Vichya Dominion groups with independent voicelines "
+                    "which are classified as playable"
+                ),
                 "retrofit_form": "name_cn/name_en contains '.改', '·改', or 'Retrofit' "
                 "(own group id for stat purposes; voicelines live under the original group)",
-                "playable": "everything else: independent playable characters (including 24 Vichya Dominion ships in 90xxx)",
+                "playable": (
+                    "everything else: independent playable characters "
+                    f"(including {vichya_90xxx_playable_count} Vichya Dominion ships in 90xxx)"
+                ),
             },
         },
         type_mapping_summary=type_summary,

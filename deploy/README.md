@@ -2,10 +2,12 @@
 
 # 啾信 Companion 部署指南（Self-Hosting Guide）
 
-> 创建日期：2026-10-16 ｜ 最后更新：2026-10-16 ｜ 版本：v1.0
+> 创建日期：2026-10-16 ｜ 最后更新：2026-12-04 ｜ 版本：v1.1
 > 目标环境：个人 NAS（群晖 Synology / 威联通 QNAP / TrueNAS / Unraid）、Linux 物理服务器或云 VPS
 
 本文档指导指挥官如何在自备服务器或家庭 NAS 上私有化部署 **啾信 Juus Companion** 大脑服务，并配置模型网关、持久化存储与必达通知推送。
+
+> 当前状态（2026-12-04）：批量 SillyTavern 角色卡生成入口已按 2026-11-26 纠偏冻结。当前产品入口是贝尔法斯特、企业、胡滕 3 位主力角色的本地单聊试聊。本文保留为后续 M1 大脑服务的自部署模板，不是当前试聊的启动指南。
 
 ## 1. 部署架构概览
 
@@ -33,7 +35,7 @@
 
 ### 关键原则
 1. **服务端为唯一真源**：聊天记录、投递账本、角色人设与记忆均保存在服务端；客户端仅作离线缓存与展现。
-2. **零受版权保护资产分发**：Docker 镜像与仓库不包含任何游戏原文或音频。角色卡需在本地运行 pipeline 脚本生成后挂载至容器。
+2. **零受版权保护资产分发**：Docker 镜像与仓库不包含任何游戏原文或音频。角色卡需在部署者本地准备并挂载至容器；批量 SillyTavern 角色卡生成入口已冻结，本文不提供批量制卡命令。
 3. **安全红线**：禁止将任何包含真实 IP、域名或 API Key 的配置文件提交至版本控制；所有凭据均通过环境变量注入。
 
 ---
@@ -42,7 +44,7 @@
 
 1. **环境依赖**：
    - Docker Engine 24.0+ 与 Docker Compose v2.0+
-   - Python 3.12+ 与 uv（若需在宿主机直接运行数据流水线）
+   - Python 3.12+ 与 uv（可选；后续恢复数据流水线时，用于在宿主机运行生成工具）
 2. **模型服务**：
    - 任意 OpenAI 兼容的 API 接口（如 9router、OneAPI、DeepSeek、OpenAI、Ollama 本地大模型）
 3. **网络与访问**：
@@ -51,7 +53,7 @@
 
 ---
 
-## 3. 快速上手（Docker Compose）
+## 3. Docker Compose 模板
 
 ### 步骤 1：复制配置文件模板
 
@@ -71,18 +73,13 @@ MODEL_GATEWAY_API_KEY=your_actual_api_key_here
 DEFAULT_MODEL=deepseek-chat
 ```
 
-### 步骤 2：准备角色卡数据
+### 步骤 2：准备角色卡数据（模板说明）
 
-在仓库根目录下运行流水线脚本（或手动将已生成的 SillyTavern / Juus Brain 格式角色卡放置在 data/personas）：
+`docker-compose.example.yml` 预期把仓库根目录下的 `data/personas` 以只读方式挂载进容器。批量 SillyTavern 角色卡生成入口已按 2026-11-26 纠偏冻结，默认部署流程不再包含批量制卡步骤。后续恢复或替换生成流程后，再把生成的角色卡与世界书放到该目录。
 
-```sh
-# 本地生成角色卡（详见 pipeline/README.md）
-uv run python pipeline/run.py
-```
+### 步骤 3：启动服务（模板）
 
-### 步骤 3：启动服务
-
-使用 docker-compose.example.yml 启动服务：
+大脑服务镜像就绪后，使用 `docker-compose.example.yml` 启动服务：
 
 ```sh
 docker compose -f docker-compose.example.yml up -d
