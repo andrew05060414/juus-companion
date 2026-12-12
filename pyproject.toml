@@ -31,4 +31,4 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["B", "E", "F"]
-ignore = ["E402", "E501", "F401"]
+ignore = ["E402", "E501"]

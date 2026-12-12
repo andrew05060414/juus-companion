@@ -8,9 +8,6 @@ from pipeline.validator.rules import (
     AppellationRule,
     AstrBotSchemaRule,
     BaselineRule,
-    CatchphraseRule,
-    ConsistencyRule,
-    SchemaRule,
     TabooRule,
 )
 
