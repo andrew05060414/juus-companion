@@ -153,6 +153,17 @@ def test_broken_metric_is_red(tmp_path, scenario, metric, good, bad):
     assert f"| 🔴 {metric} |" in path.read_text(encoding="utf-8")
 
 
+def test_user_speech_boundary_uses_the_shared_bubble_edge():
+    """b121a57 had to teach a private speech regex about bubble edges."""
+    from juus_server.bubbles import BUBBLE_EDGE_RE, BUBBLE_TAG_RE
+
+    assert regression.BUBBLE is BUBBLE_TAG_RE
+    assert regression.BUBBLE_EDGE is BUBBLE_EDGE_RE
+    assert BUBBLE_EDGE_RE.pattern in regression.USER_SPEECH.pattern
+    assert regression.USER_SPEECH.search("<bubble>用户：我也是。")
+    assert regression.USER_SPEECH.search("<bubble >你：在。")
+
+
 def test_boilerplate_and_user_speech_scan_outside_bubble_tags(tmp_path):
     baseline = make_case("daily_chat", "<bubble>在呢。</bubble>")
     current = make_case(

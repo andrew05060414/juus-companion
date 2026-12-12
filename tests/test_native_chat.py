@@ -270,6 +270,35 @@ def test_clean_model_output_keeps_arithmetic_asterisks_inside_separate_bubbles()
     assert [bubble.text for bubble in parse_bubbles(cleaned).bubbles] == ["3*5=15", "2*4=8"]
 
 
+def test_clean_model_output_uses_parser_bubble_tags():
+    """36ae15b/1a215ad copied a stricter tag regex than juus_server.bubbles (7f63b64).
+
+    Spaced or uppercase tags were left untouched, so a stage direction inside
+    them survived cleaning that the shared parser would have isolated.
+    """
+    raw = "<bubble >旁白：她看着你</bubble ><BUBBLE>先喝水。</BUBBLE>"
+    assert [bubble.text for bubble in parse_bubbles(raw).bubbles] == ["旁白：她看着你", "先喝水。"]
+    cleaned = clean_model_output(raw)
+    assert [bubble.text for bubble in parse_bubbles(cleaned).bubbles] == ["先喝水。"]
+
+
+def test_history_rows_use_parser_bubble_tags():
+    """web.py's private <bubble> regex dropped the tags parse_bubbles accepts."""
+    from prototypes.native_chat.web import _history_rows
+
+    rows = _history_rows(
+        [
+            {
+                "role": "assistant",
+                "content": "<bubble >先喝水。</bubble><BUBBLE>再坐一会儿。</BUBBLE>",
+                "id": "1",
+                "at": "t",
+            }
+        ]
+    )
+    assert rows[0]["bubbles"] == ["先喝水。", "再坐一会儿。"]
+
+
 def test_engine_returns_short_bubbles_and_keeps_model_lanes_separate():
     engine = make_engine()
     first = engine.send(

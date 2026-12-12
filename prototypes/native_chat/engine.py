@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import count
 
-from juus_server.bubbles import Bubble, parse_bubbles
+from juus_server.bubbles import BUBBLE_TAG_RE, Bubble, parse_bubbles
 
 from .models import GatewayRouter, ModelProfile
 from .personas import PERSONA_BY_ID, PERSONAS, NativePersona
@@ -19,7 +19,6 @@ from .prompt import DailyContext, build_messages
 _ASTERISK_ACTION = re.compile(r"[*＊][\s\S]{1,160}?[*＊]")
 _TEMPLATE_MACRO = re.compile(r"\{\{[^{}\r\n]+\}\}")
 _STAGE_LINE = re.compile(r"^\s*(?:旁白|场景|动作|舞台|narration|action)\s*[:：]", re.IGNORECASE)
-_BUBBLE_TAG = re.compile(r"<bubble>(.*?)</bubble>", re.DOTALL | re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +56,7 @@ def clean_model_output(text: str) -> str:
     """Remove stage-play residue inside each bubble or untagged segment."""
     parts: list[str] = []
     position = 0
-    for match in _BUBBLE_TAG.finditer(text):
+    for match in BUBBLE_TAG_RE.finditer(text):
         outside = _clean_output_segment(text[position : match.start()])
         if outside:
             parts.append(outside)
