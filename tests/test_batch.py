@@ -404,6 +404,20 @@ def test_vichya_90xxx_count_computed_dynamically(tmp_path: Path):
     assert "24" not in manifest.filtering_rules["category_rules"]["playable"]
 
 
+def test_vichya_90xxx_without_voiceline_evidence_stays_special():
+    """b5205b6 treated every Vichya 90xxx id except 90080 as playable when voice data was missing."""
+    from pipeline.reconcile import classify_ship_category
+
+    missing = dict(
+        name_cn="虚构维希舰",
+        name_en="Fictional Vichya",
+        faction_key="vichya_dominion",
+        has_voicelines=None,
+    )
+    assert classify_ship_category(ship_group=90080, **missing) == "special_90xxx"
+    assert classify_ship_category(ship_group=90501, **missing) == "special_90xxx"
+
+
 def test_special_90xxx_bounds_are_not_retyped():
     """d19810b named SPECIAL_90XXX_RANGE; b5205b6 copied `90000 <= g < 100000` and left it unused."""
     source = (Path(__file__).resolve().parents[1] / "pipeline" / "reconcile.py").read_text(
