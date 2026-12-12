@@ -39,7 +39,7 @@ def classify_ship_category(
 
     - retrofit_form: name contains '.改', '·改', or 'Retrofit' (stat placeholder;
       voicelines belong to the original ship group).
-    - special_90xxx: 90000..99999 special placeholder groups (NPC, drill,
+    - special_90xxx: groups in SPECIAL_90XXX_RANGE (NPC, drill,
       simulation, boss mirrors).
       EXCEPTION (F-5): Vichya Dominion (nationality 9 / faction_key 'vichya_dominion')
       uses 90101-90701, 99901, 99902 for 24 real playable ships with full independent
@@ -51,7 +51,7 @@ def classify_ship_category(
     if _is_retrofit_form(name_cn, name_en):
         return "retrofit_form"
 
-    if 90000 <= ship_group < 100000:
+    if ship_group in SPECIAL_90XXX_RANGE:
         is_vichya = faction_key in ("vichya_dominion", "9")
         if is_vichya:
             if has_voicelines is not None:
@@ -188,12 +188,13 @@ def _build_explanations(
     vichya_90xxx_playable_count: int = 0,
 ) -> ManifestExplanations:
     nat_list = ", ".join(str(n) for n in sorted(PLAYABLE_NATIONALITIES))
+    special_span = f"{SPECIAL_90XXX_RANGE.start}-{SPECIAL_90XXX_RANGE.stop - 1}"
     count_881 = (
         f"确定清单总数（{total} 位）= 去重合并后的全量「舰船组（ship_group）」条目数，"
         f"不等于「独立可玩角色」数。按分类拆解：{playable_count} 位是正常独立可玩角色；"
         f"{retrofit_form_count} 位是改装形态占位组（.改/·改/Retrofit，自身无独立语音表，"
         "台词挂在原舰 group 下）；"
-        f"{special_90xxx_count} 位是 90000-99999 的特殊占位组（剧情 NPC / 演练镜像 / BOSS 镜像等，"
+        f"{special_90xxx_count} 位是 {special_span} 的特殊占位组（剧情 NPC / 演练镜像 / BOSS 镜像等，"
         f"其中 {vichya_90xxx_playable_count} 组维希教廷可玩舰如 90501 让·巴尔已按 nationality=9 与独立台词归入独立可玩角色）。"
         f"下游（PX-1207 / N3 / N7）若把 {total} 当「可玩角色总数」使用，应改用 {playable_count}。"
     )
@@ -302,7 +303,7 @@ def build_manifest_data(
         types_found.setdefault(t_code, []).append(g)
 
         has_v = None
-        if 90000 <= g < 100000 and has_words_tables:
+        if g in SPECIAL_90XXX_RANGE and has_words_tables:
             mat = aggregator.extract_single(g, target_cfg=cfg, targets=registry)
             has_v = len(mat.voicelines) > 0
 
@@ -320,7 +321,7 @@ def build_manifest_data(
             retrofit_form_count += 1
         else:
             playable_count += 1
-            if 90000 <= g < 100000 and cfg.faction_key in ("vichya_dominion", "9"):
+            if g in SPECIAL_90XXX_RANGE and cfg.faction_key in ("vichya_dominion", "9"):
                 vichya_90xxx_playable_count += 1
 
         ship_entries.append(
@@ -352,6 +353,7 @@ def build_manifest_data(
     cn_primary_count = len(cn_groups)
     en_fallback_count = len(registry) - len(cn_groups)
     juus_stats = compute_juus_activity_stats(raw_dir, registry)
+    special_span = f"{SPECIAL_90XXX_RANGE.start}..{SPECIAL_90XXX_RANGE.stop - 1}"
 
     manifest = ShipManifest(
         version="1.0.0",
@@ -380,7 +382,7 @@ def build_manifest_data(
             "tulipa_handling": "Kingdom of Tulipa ships (nationality 11) are included in playable_nationalities",
             "category_rules": {
                 "special_90xxx": (
-                    "ship_group in 90000..99999 special placeholder groups (NPC, drill, simulation, boss mirrors); "
+                    f"ship_group in {special_span} special placeholder groups (NPC, drill, simulation, boss mirrors); "
                     f"excludes {vichya_90xxx_playable_count} Vichya Dominion groups with independent voicelines "
                     "which are classified as playable"
                 ),
