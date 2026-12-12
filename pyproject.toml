@@ -9,7 +9,7 @@ dependencies = []
 dev = [
     "jsonschema>=4.18,<5",
     "openapi-spec-validator>=0.7.2,<0.8",
-    "pytest>=8.3,<9",
+    "pytest>=8.3,<10",
     "ruff>=0.9,<1",
 ]
 
