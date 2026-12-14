@@ -373,7 +373,7 @@ function renderProactive() {
     const detail = document.createElement('span');
     const kind = job.trigger_type === 'reminder' ? `提醒：${job.note}` : '问候';
     const extra = [];
-    if (job.attempts) extra.push(`试了 ${job.attempts} 次`);
+    if (job.attempts > 1) extra.push(`试了 ${job.attempts} 次`);
     if (job.last_error) extra.push(job.last_error);
     detail.textContent = `${kind} · ${timeLabel(job.due_at)}${extra.length ? ' · ' + extra.join('，') : ''}`;
     li.append(label, detail);
