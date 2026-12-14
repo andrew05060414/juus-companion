@@ -277,6 +277,24 @@ class OutboxStore:
             )
         return items
 
+    def composed_since(self, character_id: str, model_id: str, since: datetime) -> list[dict]:
+        """Messages composed for one lane at or after ``since`` (page ack or not).
+
+        Read-only: the WeChat bridge keeps its own send ledger, so the page's
+        ``ready``/``acked`` handshake is not touched.
+        """
+        with self._transaction() as connection:
+            return self._many(
+                connection,
+                "character_id = ? AND model_id = ? AND state IN ('ready', 'acked')"
+                " AND ready_at >= ? ORDER BY ready_at, seq",
+                (character_id, model_id, _iso(since)),
+            )
+
+    def by_message_id(self, message_id: str) -> dict | None:
+        with self._transaction() as connection:
+            return self._one(connection, "message_id = ?", (message_id,))
+
     def ack(self, message_ids: list[str], now: datetime) -> int:
         with self._transaction() as connection:
             total = 0
