@@ -1,6 +1,6 @@
 # 3 位主力角色本地单聊原型
 
-> 创建日期：2026-11-27 ｜ 最后更新：2026-12-04 ｜ 版本：v0.3
+> 创建日期：2026-11-27 ｜ 最后更新：2026-12-14 ｜ 版本：v0.4
 
 ## 定位
 
@@ -59,6 +59,17 @@ JUUS_SONNET_API_KEY=replace-with-a-local-secret
 uv run python -m prototypes.native_chat.run --no-demo-fallback
 ```
 
+## 聊天记录保存在哪
+
+- 每条消息写入本机 `data/native-chat.sqlite3`（已被 `.gitignore` 忽略，不进仓库），关掉再启动后，聊天内容和模型能看到的上文都会接上。
+- 文件是明文，只在本机；想从头开始，先停掉试聊，再把这个文件移走。
+- 模型失败时，你发的那句会保留；原样再发一次算重试，不会在上文里出现两遍。
+- “演示兜底”的回复不保存，也不会混进真实记录。
+- 文件损坏或写不进去时会直接报错，不会悄悄从空白开始，也不会覆盖原文件。
+- 模型每次仍只看到最近 14 条消息；更早的内容能在页面回看，但角色不会记得。长期记忆不在本原型范围内。
+
+这是原型自己的本地文件，不是 M1 服务端的消息真源或投递账本，也不代表其数据格式已定。
+
 ## 输出约束
 
 提示词和后处理共同约束输出：
@@ -83,6 +94,7 @@ uv run python -m prototypes.native_chat.run --no-demo-fallback
 ## 定向验证
 
 ```powershell
-uv run pytest tests/test_native_chat.py -q
+uv run pytest tests/test_native_chat.py tests/test_native_chat_history.py -q
+node tests/test_native_chat_ui.cjs
 uv run ruff check prototypes/native_chat tests/test_native_chat.py pipeline/cli.py
 ```

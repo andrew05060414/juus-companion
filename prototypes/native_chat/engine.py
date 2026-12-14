@@ -1,4 +1,4 @@
-"""In-memory local chat engine for the three-persona native prototype."""
+"""Local chat engine for the three-persona native prototype."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import count
+from uuid import uuid4
 
 from juus_server.bubbles import BUBBLE_TAG_RE, Bubble, parse_bubbles
 
+from .history import HistoryStore
 from .models import GatewayRouter, ModelProfile
 from .personas import PERSONA_BY_ID, PERSONAS, NativePersona
 from .prompt import DailyContext, build_messages
@@ -76,6 +77,19 @@ def _history_window(
     return tuple({"role": item["role"], "content": item["content"]} for item in items[-limit:])
 
 
+def _answered_turns(
+    items: Sequence[Mapping[str, str]], user_text: str
+) -> Sequence[Mapping[str, str]]:
+    """Drop a trailing copy of ``user_text`` that never got a reply.
+
+    Sending the same text again after a failure is a retry of that message, so
+    the model must not see it twice.
+    """
+    if items and items[-1]["role"] == "user" and items[-1]["content"] == user_text:
+        return items[:-1]
+    return items
+
+
 class LocalChatEngine:
     def __init__(
         self,
@@ -83,12 +97,20 @@ class LocalChatEngine:
         router: GatewayRouter,
         personas: Mapping[str, NativePersona] | None = None,
         context: DailyContext | None = None,
+        store: HistoryStore | None = None,
     ) -> None:
         self.router = router
         self.personas = dict(personas or PERSONA_BY_ID)
         self.context = context or DailyContext()
+        self._store = store
+        # Lanes without a real backend only hold canned demo replies: never mix
+        # them with saved history, in either direction.
+        self._saved_models = {profile.id for profile in router.profiles if profile.configured}
         self._histories: dict[tuple[str, str], list[dict[str, str]]] = {}
-        self._ids = count(1)
+        if store is not None:
+            self._histories = {
+                lane: rows for lane, rows in store.load().items() if lane[1] in self._saved_models
+            }
 
     def list_personas(self) -> list[dict[str, str]]:
         return [
@@ -154,21 +176,25 @@ class LocalChatEngine:
             raise ValueError("message cannot be empty")
         key = (character_id, model_id)
         history = self._histories.setdefault(key, [])
+        answered = _answered_turns(history, text)
         if prompt_history is None:
-            prompt_history = _history_window(history)
-        user_row = {
-            "role": "user",
-            "content": text,
-            "id": f"u-{next(self._ids)}",
-            "at": self._now(),
-        }
+            prompt_history = _history_window(answered)
         prompt = build_messages(
             persona,
             history=prompt_history,
             user_text=text,
             context=self.context if include_context else None,
         )
-        history.append(user_row)
+        if len(answered) < len(history):
+            user_row = history[-1]
+        else:
+            user_row = {
+                "role": "user",
+                "content": text,
+                "id": f"u-{uuid4().hex}",
+                "at": self._now(),
+            }
+            self._record(key, user_row)
         started = time.monotonic()
         raw = self.router.complete(
             model_id,
@@ -188,14 +214,15 @@ class LocalChatEngine:
         assistant_content = "\n".join(
             f"<bubble>{bubble.text}</bubble>" for bubble in parsed.bubbles
         )
-        history.append(
+        self._record(
+            key,
             {
                 "role": "assistant",
                 "content": assistant_content,
-                "id": f"a-{next(self._ids)}",
+                "id": f"a-{uuid4().hex}",
                 "at": self._now(),
                 "model_id": model_id,
-            }
+            },
         )
         return EngineReply(
             model_id=model_id,
@@ -227,7 +254,9 @@ class LocalChatEngine:
         self._persona(character_id)
         base_id = base_model_id or self.router.profiles[0].id
         self._profile(base_id)
-        snapshot = _history_window(self._histories.get((character_id, base_id), []))
+        snapshot = _history_window(
+            _answered_turns(self._histories.get((character_id, base_id), []), user_text.strip())
+        )
         results: dict[str, EngineReply | EngineError] = {}
         with ThreadPoolExecutor(max_workers=len(self.router.profiles)) as executor:
             futures = {
@@ -253,6 +282,12 @@ class LocalChatEngine:
                         configured=profile.configured,
                     )
         return results
+
+    def _record(self, lane: tuple[str, str], row: dict[str, str]) -> None:
+        """Save before showing, so a message on screen is never only in memory."""
+        if self._store is not None and lane[1] in self._saved_models:
+            self._store.append(lane, row)
+        self._histories[lane].append(row)
 
     def _persona(self, character_id: str) -> NativePersona:
         try:

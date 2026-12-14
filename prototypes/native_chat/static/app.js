@@ -23,6 +23,18 @@ function timeLabel(iso) {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
+function dayLabel(iso) {
+  const date = new Date(iso || Date.now());
+  if (Number.isNaN(date.getTime()) || date.toDateString() === new Date().toDateString()) return '今天';
+  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+function dayDivider(label) {
+  const divider = document.createElement('div');
+  divider.className = 'day-divider';
+  return escapeText(divider, label);
+}
+
 function bubbleRow(text, role) {
   const row = document.createElement('div');
   row.className = `row ${role}`;
@@ -157,8 +169,12 @@ async function loadHistory({ clearBeforeFetch = true } = {}) {
   const response = await fetch(`/api/history?character_id=${encodeURIComponent(session.personaId)}&model_id=${encodeURIComponent(session.modelId)}`);
   const data = await response.json();
   if (!viewMatches(session, viewSeq)) return;
-  timeline.innerHTML = '<div class="day-divider">今天</div>';
+  timeline.innerHTML = '';
+  let shownDay = null;
   for (const item of data.items || []) {
+    const day = dayLabel(item.at);
+    if (day !== shownDay) timeline.appendChild(dayDivider(day));
+    shownDay = day;
     if (item.role === 'user') {
       timeline.appendChild(bubbleRow(item.text, 'user'));
       timeline.appendChild(metaRow(`${timeLabel(item.at)} 已读`, 'user'));
@@ -167,6 +183,7 @@ async function loadHistory({ clearBeforeFetch = true } = {}) {
       timeline.appendChild(metaRow(`${item.model_id || ''} ${timeLabel(item.at)}`.trim(), 'assistant'));
     }
   }
+  if (shownDay !== '今天') timeline.appendChild(dayDivider('今天'));
   scrollBottom();
 }
 

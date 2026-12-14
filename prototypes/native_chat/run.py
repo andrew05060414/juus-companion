@@ -14,6 +14,7 @@ if str(SERVER_SRC) not in sys.path:
     sys.path.insert(0, str(SERVER_SRC))
 
 from .engine import LocalChatEngine
+from .history import HistoryError, HistoryStore
 from .models import GatewayRouter, load_model_profiles
 from .prompt import DailyContext
 from .web import serve
@@ -70,7 +71,11 @@ def build_engine(*, root: Path, demo_fallback: bool = True) -> LocalChatEngine:
         schedule=os.getenv("JUUS_CONTEXT_SCHEDULE", "接下来一小时没有硬安排"),
         energy=os.getenv("JUUS_CONTEXT_ENERGY", "有点累"),
     )
-    return LocalChatEngine(router=router, context=context)
+    try:
+        store = HistoryStore(root / "data" / "native-chat.sqlite3")
+        return LocalChatEngine(router=router, context=context, store=store)
+    except HistoryError as exc:
+        raise SystemExit(f"{exc}\n没有改动这个文件；请先把它移到别处再启动。") from exc
 
 
 def main(argv: list[str] | None = None) -> int:

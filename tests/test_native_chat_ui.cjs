@@ -148,6 +148,10 @@ function createHarness({ onChat, onCompare, onHistory }) {
   return {
     evaluate,
     counts,
+    dividers: () =>
+      timeline()
+        .children.filter((node) => node.className === 'day-divider')
+        .map((node) => node.textContent),
     runNextTimer,
     flushAllTimers,
   };
@@ -520,6 +524,30 @@ async function testDelayedCompareReplyWhileViewingAnotherSession() {
   assert.equal(stats.assistantRows, 0, 'unrelated session does not receive delayed compare reply');
 }
 
+async function testHistoryFromEarlierDaysIsDated() {
+  const at = (daysAgo) => {
+    const date = new Date();
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() - daysAgo);
+    return date.toISOString();
+  };
+  const harness = createHarness({
+    onHistory: async () => ({
+      items: [
+        { role: 'user', text: 'three days ago', at: at(3) },
+        { role: 'assistant', bubbles: ['reply'], model_id: 'sonnet', at: at(3) },
+        { role: 'user', text: 'today', at: at(0) },
+      ],
+    }),
+  });
+
+  await harness.evaluate("state.personaId='belfast'; state.modelId='sonnet'; loadHistory()");
+  const dividers = harness.dividers();
+  assert.equal(dividers.length, 2, 'one divider per calendar day');
+  assert.notEqual(dividers[0], '今天', 'a restored older message is not labelled as today');
+  assert.equal(dividers[1], '今天', 'messages from today stay under today');
+}
+
 async function main() {
   const cases = [
     ['normal single-turn send', testNormalSingleTurnSend],
@@ -533,6 +561,7 @@ async function main() {
     ['delayed compare reply after early switch back before history has assistant', testDelayedCompareReplyAfterEarlySwitchBackBeforeHistoryHasAssistant],
     ['switch away and back during compare bubble animation', testSwitchAwayAndBackDuringCompareBubbleAnimation],
     ['delayed compare reply while viewing another session', testDelayedCompareReplyWhileViewingAnotherSession],
+    ['history from earlier days is dated', testHistoryFromEarlierDaysIsDated],
   ];
 
   let failed = 0;
