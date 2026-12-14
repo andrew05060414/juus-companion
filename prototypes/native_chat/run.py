@@ -16,6 +16,7 @@ if str(SERVER_SRC) not in sys.path:
 from .engine import LocalChatEngine
 from .history import HistoryError, HistoryStore
 from .models import GatewayRouter, load_model_profiles
+from .proactive import OutboxStore, ProactiveRules, ProactiveScheduler
 from .prompt import DailyContext
 from .web import serve
 
@@ -46,6 +47,20 @@ class DemoFallbackGateway:
             (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), ""
         )
         short = " ".join(last_user.split())[:24]
+        if metadata.get("origin") == "proactive":
+            note = next(
+                (m["content"] for m in messages if "提醒这件事：「" in m.get("content", "")), ""
+            )
+            if note:
+                subject = note.split("「", 1)[1].split("」", 1)[0]
+                return f"<bubble>到时间了。</bubble><bubble>{subject}。</bubble>"
+            return "<bubble>在忙吗？</bubble><bubble>想起你了，来看看。</bubble>"
+        recalled = next(
+            (m["content"] for m in messages if "指挥官说过：「" in m.get("content", "")), ""
+        )
+        if recalled:
+            earlier = recalled.split("指挥官说过：「", 1)[1].split("」", 1)[0][:24]
+            return f"<bubble>我记得。</bubble><bubble>您之前说过“{earlier}”。</bubble>"
         if speaker == "belfast":
             first = "先别急。" if model == "gemini-carbon" else "我在这里。"
             return f"<bubble>{first}</bubble><bubble>您刚才说的是“{short}”。</bubble><bubble>先喝口水，我陪您理顺。</bubble>"
@@ -78,6 +93,11 @@ def build_engine(*, root: Path, demo_fallback: bool = True) -> LocalChatEngine:
         raise SystemExit(f"{exc}\n没有改动这个文件；请先把它移到别处再启动。") from exc
 
 
+def build_scheduler(engine: LocalChatEngine, *, root: Path) -> ProactiveScheduler:
+    store = OutboxStore(root / "data" / "native-chat.sqlite3")
+    return ProactiveScheduler(engine=engine, store=store, rules=ProactiveRules.from_env())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Juus native one-on-one local chat prototype")
     parser.add_argument("--host", default="127.0.0.1")
@@ -97,7 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     missing = engine.router.unconfigured_labels()
     if missing and args.no_demo_fallback:
         raise SystemExit("缺少真实模型后端配置: " + ", ".join(missing))
-    serve(engine, host=args.host, port=args.port, open_browser=args.open)
+    scheduler = build_scheduler(engine, root=root)
+    serve(engine, host=args.host, port=args.port, open_browser=args.open, scheduler=scheduler)
     return 0
 
 
