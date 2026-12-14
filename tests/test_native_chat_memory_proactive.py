@@ -233,3 +233,49 @@ def test_stale_greeting_after_long_downtime_is_dropped(model, tmp_path):
     schedule(scheduler)
     clock.now += timedelta(hours=3)
     assert scheduler.tick()[0]["last_error"] == "错过时间太久"
+
+
+def test_ledger_write_failure_still_counts_against_the_attempt_limit(model, tmp_path):
+    clock = Clock()
+    scheduler = make_scheduler(tmp_path, clock)
+    scheduler.set_enabled("ulrich", True)
+    schedule(scheduler)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("主动发言记录无法读写：database is locked")
+
+    scheduler.store.mark_ready = broken
+    for _ in range(10):
+        scheduler.tick()
+        clock.now += timedelta(minutes=5)
+    assert len(model.prompts) == 3
+    assert scheduler.store.recent()[0]["state"] == "failed"
+
+
+def test_retry_after_a_proactive_message_does_not_store_the_message_twice(model, tmp_path):
+    clock = Clock()
+    scheduler = make_scheduler(tmp_path, clock)
+    engine = scheduler.engine
+    model.failures = 1
+    with pytest.raises(ModelGatewayError):
+        engine.send(**ULRICH, user_text="在吗")
+    scheduler.set_enabled("ulrich", True)
+    schedule(scheduler)
+    assert scheduler.tick()[0]["state"] == "ready"
+
+    engine.send(**ULRICH, user_text="在吗")
+    assert model.prompts[-1].count("在吗") == 1
+    saved = build_engine(root=tmp_path).history(**ULRICH)
+    assert [(row["role"], row["id"][:2]) for row in saved] == [
+        ("user", "u-"),
+        ("assistant", "p-"),
+        ("assistant", "a-"),
+    ]
+
+
+def test_recalled_memory_is_dated_in_local_time():
+    from prototypes.native_chat.memory import MemoryHit, memory_block
+
+    at = "2026-12-12T03:30:00+00:00"
+    local_day = datetime.fromisoformat(at).astimezone().date().isoformat()
+    assert f"（{local_day}）" in memory_block([MemoryHit("u-1", at, "虚构", ("虚构",))])

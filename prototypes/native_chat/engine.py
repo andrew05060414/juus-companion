@@ -88,17 +88,31 @@ def _older_than_window(
     return items[:-limit] if len(items) > limit else ()
 
 
+def _unanswered_index(items: Sequence[Mapping[str, str]], user_text: str) -> int | None:
+    """Index of a trailing copy of ``user_text`` that never got a reply.
+
+    Sending the same text again after a failure is a retry of that message, so
+    the model must not see it twice. Proactive messages (``p-`` IDs) that
+    arrived after the failed message do not count as a reply to it.
+    """
+    for index in range(len(items) - 1, -1, -1):
+        row = items[index]
+        if row["role"] == "assistant" and str(row.get("id", "")).startswith("p-"):
+            continue
+        if row["role"] == "user" and row["content"] == user_text:
+            return index
+        return None
+    return None
+
+
 def _answered_turns(
     items: Sequence[Mapping[str, str]], user_text: str
 ) -> Sequence[Mapping[str, str]]:
-    """Drop a trailing copy of ``user_text`` that never got a reply.
-
-    Sending the same text again after a failure is a retry of that message, so
-    the model must not see it twice.
-    """
-    if items and items[-1]["role"] == "user" and items[-1]["content"] == user_text:
-        return items[:-1]
-    return items
+    """``items`` without the unanswered copy of ``user_text``, if there is one."""
+    index = _unanswered_index(items, user_text)
+    if index is None:
+        return items
+    return [*items[:index], *items[index + 1 :]]
 
 
 class LocalChatEngine:
@@ -210,8 +224,9 @@ class LocalChatEngine:
             memory=memory_block(recalled) if recalled else None,
             memory_sources=[hit.source_id for hit in recalled],
         )
-        if len(answered) < len(history):
-            user_row = history[-1]
+        retry_index = _unanswered_index(history, text)
+        if retry_index is not None:
+            user_row = history[retry_index]
         else:
             user_row = {
                 "role": "user",

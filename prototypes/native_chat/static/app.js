@@ -120,14 +120,13 @@ function renderSelectors() {
   for (const persona of state.personas) {
     const button = document.createElement('button');
     button.type = 'button';
-    const unread = state.unread.has(persona.id) && persona.id !== state.personaId;
+    const unread = [...state.unread].some((lane) => lane.startsWith(`${persona.id}:`));
     button.className = `persona-button${persona.id === state.personaId ? ' active' : ''}${unread ? ' unread' : ''}`;
     button.innerHTML = `<strong></strong><span></span>`;
     button.querySelector('strong').textContent = persona.display_name;
     button.querySelector('span').textContent = `${persona.english_name} · ${persona.faction}`;
     button.addEventListener('click', () => {
       state.personaId = persona.id;
-      state.unread.delete(persona.id);
       renderSelectors();
       renderHeader();
       renderProactive();
@@ -141,7 +140,8 @@ function renderSelectors() {
   for (const model of state.models) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = `model-button${model.id === state.modelId ? ' active' : ''}`;
+    const modelUnread = state.unread.has(`${state.personaId}:${model.id}`);
+    button.className = `model-button${model.id === state.modelId ? ' active' : ''}${modelUnread ? ' unread' : ''}`;
     button.innerHTML = `<strong></strong><span></span>`;
     button.querySelector('strong').textContent = model.label + (model.configured ? '' : '（演示兜底）');
     button.querySelector('span').textContent = model.model_name;
@@ -179,6 +179,7 @@ async function loadHistory({ clearBeforeFetch = true } = {}) {
   if (!state.personaId || !state.modelId) return;
   const viewSeq = ++state.viewSeq;
   const session = snapshotSession();
+  if (state.unread.delete(`${session.personaId}:${session.modelId}`)) renderSelectors();
   if (clearBeforeFetch) {
     timeline.innerHTML = '<div class="day-divider">今天</div>';
   }
@@ -389,7 +390,7 @@ async function refreshProactive() {
 function showProactiveItem(item) {
   if (state.shownIds.has(item.message_id)) return;
   if (item.character_id !== state.personaId || item.model_id !== state.modelId) {
-    state.unread.add(item.character_id);
+    state.unread.add(`${item.character_id}:${item.model_id}`);
     return;
   }
   state.shownIds.add(item.message_id);

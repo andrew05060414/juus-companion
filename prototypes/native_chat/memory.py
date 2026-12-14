@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 _WORD = re.compile(r"[A-Za-z0-9]{2,}")
@@ -107,8 +108,15 @@ class LocalKeywordMemory:
         return tuple(hit for _, _, hit in best)
 
 
+def _local_date(at: str) -> str:
+    try:
+        return datetime.fromisoformat(at).astimezone().date().isoformat()
+    except ValueError:
+        return at[:10]
+
+
 def memory_block(hits: Sequence[MemoryHit]) -> str:
-    lines = "\n".join(f"- （{hit.at[:10]}）指挥官说过：「{hit.text}」" for hit in hits)
+    lines = "\n".join(f"- （{_local_date(hit.at)}）指挥官说过：「{hit.text}」" for hit in hits)
     return (
         "下面是和指挥官更早的聊天里、和当前话题相关的原话，只在自然时引用；"
         "不确定就别提，不要编造没说过的细节，也不要说你在“查记录”：\n" + lines

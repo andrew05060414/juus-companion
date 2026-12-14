@@ -227,6 +227,23 @@ class OutboxStore:
                 (_iso(until), attempts, reason, job_id),
             )
 
+    def claim(self, job: dict, *, attempts: int, retry_at: datetime) -> bool:
+        """Reserve one attempt; fails if another tick already changed the job."""
+        with self._transaction() as connection:
+            cursor = connection.execute(
+                "UPDATE outbox SET attempts = ?, next_attempt_at = ?"
+                " WHERE id = ? AND state = 'scheduled' AND attempts = ?",
+                (attempts, _iso(retry_at), job["id"], job["attempts"]),
+            )
+            return cursor.rowcount == 1
+
+    def note_error(self, job_id: str, reason: str) -> None:
+        with self._transaction() as connection:
+            connection.execute(
+                "UPDATE outbox SET last_error = ? WHERE id = ? AND state = 'scheduled'",
+                (reason, job_id),
+            )
+
     def mark_ready(
         self, job: dict, row: dict[str, str], *, save_message: bool, now: datetime
     ) -> bool:
@@ -306,7 +323,8 @@ class ProactiveScheduler:
         self.engine = engine
         self.store = store
         self.rules = rules or ProactiveRules()
-        self.local_tz = local_tz or datetime.now().astimezone().tzinfo
+        # None: read the system zone at each tick, so DST changes are followed.
+        self.local_tz = local_tz
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
 
@@ -366,7 +384,7 @@ class ProactiveScheduler:
             return [self._run(job, now) for job in self.store.due(now)]
 
     def _run(self, job: dict, now: datetime) -> dict:
-        local = now.astimezone(self.local_tz)
+        local = now.astimezone(self.local_tz) if self.local_tz else now.astimezone()
         job_id = job["id"]
         if not self.store.enabled(job["character_id"]):
             self.store.finish(job_id, "skipped", "主动发言已关闭")
@@ -386,6 +404,13 @@ class ProactiveScheduler:
             if self.store.sent_since(job["character_id"], day_start) >= self.rules.daily_cap:
                 self.store.finish(job_id, "skipped", "已到每日上限")
                 return self.store.get(job_id)
+        # Count the attempt and push the retry time *before* calling the model,
+        # so a crash or a failed ledger write afterwards still uses up one of
+        # the MAX_ATTEMPTS model calls instead of retrying forever.
+        attempts = job["attempts"] + 1
+        retry_at = now + timedelta(seconds=RETRY_BASE_SECONDS * 2 ** (attempts - 1))
+        if not self.store.claim(job, attempts=attempts, retry_at=retry_at):
+            return self.store.get(job_id)
         try:
             content = self.engine.compose_proactive(
                 character_id=job["character_id"],
@@ -393,17 +418,25 @@ class ProactiveScheduler:
                 trigger_type=job["trigger_type"],
                 note=job["note"],
             )
-        except Exception as exc:  # noqa: BLE001 - any model failure is retried the same way
-            attempts = job["attempts"] + 1
+            row = self._message_row(job, content, now)
+            if self.store.mark_ready(
+                job, row, save_message=self.engine.is_saved_lane(job["model_id"]), now=now
+            ):
+                self.engine.show_saved_row((job["character_id"], job["model_id"]), row)
+        except Exception as exc:  # noqa: BLE001 - model or ledger failure counts the same
             reason = str(exc)[:200] or exc.__class__.__name__
-            if attempts >= MAX_ATTEMPTS:
-                self.store.postpone(job_id, now, attempts=attempts, reason=reason)
-                self.store.finish(job_id, "failed", reason)
-            else:
-                retry_at = now + timedelta(seconds=RETRY_BASE_SECONDS * 2 ** (attempts - 1))
-                self.store.postpone(job_id, retry_at, attempts=attempts, reason=reason)
-            return self.store.get(job_id)
-        row = {
+            try:
+                if attempts >= MAX_ATTEMPTS:
+                    self.store.finish(job_id, "failed", reason)
+                else:
+                    self.store.note_error(job_id, reason)
+            except Exception:  # noqa: BLE001 - the claimed retry time already holds it back
+                pass
+        return self.store.get(job_id)
+
+    @staticmethod
+    def _message_row(job: dict, content: str, now: datetime) -> dict[str, str]:
+        return {
             "role": "assistant",
             "content": content,
             "id": f"p-{uuid4().hex}",
@@ -411,12 +444,6 @@ class ProactiveScheduler:
             "model_id": job["model_id"],
             "proactive": job["trigger_type"],
         }
-        lane = (job["character_id"], job["model_id"])
-        if self.store.mark_ready(
-            job, row, save_message=self.engine.is_saved_lane(job["model_id"]), now=now
-        ):
-            self.engine.show_saved_row(lane, row)
-        return self.store.get(job_id)
 
     def hand_out(self) -> list[dict]:
         return [

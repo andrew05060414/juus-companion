@@ -134,7 +134,7 @@ dt { color: #7c8496; } dd { margin: 0; }
 .proactive-form button:disabled { opacity: .45; cursor: not-allowed; }
 .proactive-jobs { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; font-size: 12px; color: #5b6478; }
 .proactive-jobs .state { display: inline-block; min-width: 4.5em; font-weight: 600; }
-.persona-button.unread strong::after { content: " ●"; color: #e0565b; font-size: 11px; }
+.persona-button.unread strong::after, .model-button.unread strong::after { content: " ●"; color: #e0565b; font-size: 11px; }
 .meta.recall { color: #7a6a2e; }
 .meta.proactive { color: #5d6fd8; }
 
