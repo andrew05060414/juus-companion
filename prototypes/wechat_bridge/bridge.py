@@ -512,8 +512,12 @@ class ReplyBackend(Protocol):
 
 class BridgeWorker:
     def __init__(self, cfg: dict, state: StateStore, wx: WeChatClient, logger: logging.Logger,
-                 backend: ReplyBackend, status: StatusReporter | None = None) -> None:
+                 backend: ReplyBackend, status: StatusReporter | None = None,
+                 allowed: set[str] | None = None) -> None:
         self.cfg = cfg
+        # Last line of defense: nothing is ever sent to a thread outside this set.
+        self.allowed = allowed
+        self._outgoing_failing = False
         self.state = state
         self.wx = wx
         self.logger = logger
@@ -530,9 +534,20 @@ class BridgeWorker:
     def run_forever(self, stop: threading.Event) -> None:
         while not stop.is_set():
             worked = False
+            if self.status is None or self.status.is_connected():
+                # Kept apart so a broken proactive side never holds up replies.
+                try:
+                    self.collect_outgoing()
+                    if self._outgoing_failing:
+                        self._outgoing_failing = False
+                        self.logger.warning("Proactive queue readable again")
+                except Exception as exc:  # noqa: BLE001
+                    if not self._outgoing_failing:
+                        self._outgoing_failing = True
+                        self.logger.error("Proactive queue unreadable (%s); replies continue, "
+                                          "proactive messages wait", _safe_err(exc))
             try:
                 if self.status is None or self.status.is_connected():
-                    self.collect_outgoing()
                     worked = self.process_due()
                 if self.status is not None:
                     self.status.queue(*self.state.counts())
@@ -591,6 +606,8 @@ class BridgeWorker:
         return True
 
     def _send(self, item_id: str, wx_thread_id: str, text: str, idem: str) -> None:
+        if self.allowed is not None and wx_thread_id not in self.allowed:
+            raise Skip("contact is not allow-listed and bound")
         # Persist "sending" first: if the process dies mid-send, the next run must not resend.
         self.state.update_pending(item_id, stage="sending")
         try:
@@ -664,6 +681,30 @@ def _iter_sse(resp):
             data_lines.append(line[5:].strip())
 
 
+def _single_instance(state_path: Path):
+    """Hold an OS lock next to the state file for the life of the process; None if taken.
+
+    The OS drops the lock when the process dies, however it dies, so a crash never
+    leaves a stale lock behind.
+    """
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(state_path.with_name(state_path.name + ".lock"), "a+b")  # noqa: SIM115
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="WeChat bridge for the native-chat companion")
     parser.add_argument("--config", required=True, type=Path)
@@ -675,10 +716,18 @@ def main(argv: list[str] | None = None) -> int:
     status = StatusReporter(status_path, logger, float(cfg.get("alert_after_seconds", 600)))
 
     companion_cfg = cfg.get("companion") or {}
-    if not companion_cfg.get("enabled", False):
-        logger.warning("companion.enabled is false in %s; not starting (default off).", config_path)
+    if companion_cfg.get("enabled") is not True:  # only a JSON true; "false" or 1 stay off
+        logger.warning("companion.enabled is not true in %s; not starting (default off).", config_path)
         status.stopped("companion disabled in config")
         return 0
+
+    state_path = Path(cfg.get("state_file") or config_path.with_name("state.json"))
+    instance_lock = _single_instance(state_path)
+    if instance_lock is None:
+        # Leave the status file alone: it belongs to the copy that is running.
+        logger.error("Another bridge is already running on %s; not starting a second copy "
+                     "(it would answer every message twice).", state_path)
+        return 3
 
     token_path = Path(cfg["token_file"])
     if not token_path.exists():
@@ -687,7 +736,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     token = token_path.read_text(encoding="utf-8").strip()
 
-    state_path = Path(cfg.get("state_file") or config_path.with_name("state.json"))
     try:
         state = StateStore(state_path)
     except StateCorruptError as exc:
@@ -702,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
     from .companion import CompanionConfigError, build_backend
 
     try:
-        backend = build_backend(companion_cfg, logger)
+        backend = build_backend(companion_cfg, logger, allowlist=set(cfg.get("allowlist", [])))
     except CompanionConfigError as exc:
         logger.error("Companion config error: %s", exc)
         status.stopped("companion config error")
@@ -711,9 +759,10 @@ def main(argv: list[str] | None = None) -> int:
     tunnel = TunnelManager(cfg, logger)
     wx = WeChatClient(cfg["api_url"], token, cfg["account_id"],
                       send_timeout=float(cfg.get("send_timeout_seconds", 30)))
-    worker = BridgeWorker(cfg, state, wx, logger, backend, status)
-    # Only contacts that are both allow-listed and bound to a companion are answered.
+    # Only contacts that are both allow-listed and bound to a companion are answered
+    # or sent proactive messages; build_backend already dropped the others.
     allowlist = set(cfg.get("allowlist", [])) & set(backend.contacts)
+    worker = BridgeWorker(cfg, state, wx, logger, backend, status, allowed=allowlist)
     stop = threading.Event()
     threading.Thread(target=worker.run_forever, args=(stop,), daemon=True, name="bridge-worker").start()
     backend.start()

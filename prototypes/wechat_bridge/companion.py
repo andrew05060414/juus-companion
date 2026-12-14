@@ -169,14 +169,16 @@ def _bindings(raw: object) -> dict[str, Binding]:
         model_id = str(spec.get("model_id", ""))
         if character_id not in PERSONA_BY_ID:
             raise CompanionConfigError(f"contact {thread}: unknown character_id {character_id!r}")
-        bindings[str(thread)] = Binding(character_id, model_id, bool(spec.get("proactive", False)))
+        # Only a JSON true turns proactive on; "false", 1 or "yes" do not.
+        bindings[str(thread)] = Binding(character_id, model_id, spec.get("proactive") is True)
     lanes = [(b.character_id, b.model_id) for b in bindings.values() if b.proactive]
     if len(lanes) != len(set(lanes)):
         raise CompanionConfigError("two contacts with proactive on share one character/model lane")
     return bindings
 
 
-def build_backend(cfg: dict, logger: logging.Logger) -> CompanionBackend:
+def build_backend(cfg: dict, logger: logging.Logger,
+                  allowlist: set[str] | None = None) -> CompanionBackend:
     from prototypes.native_chat.run import load_env_file
 
     env_file = cfg.get("env_file")
@@ -186,6 +188,15 @@ def build_backend(cfg: dict, logger: logging.Logger) -> CompanionBackend:
     if not data_dir:
         raise CompanionConfigError("companion.data_dir is required (the native-chat data folder)")
     contacts = _bindings(cfg.get("contacts"))
+    if allowlist is not None:
+        # Replies and proactive messages alike go only to allow-listed contacts.
+        dropped = [thread for thread in contacts if thread not in allowlist]
+        if dropped:
+            logger.warning("%d bound contact(s) are not in the allowlist; they get nothing: %s",
+                           len(dropped), ", ".join(sorted(dropped)))
+        contacts = {thread: b for thread, b in contacts.items() if thread in allowlist}
+        if not contacts:
+            raise CompanionConfigError("no bound contact is in the allowlist")
 
     profiles = load_model_profiles()
     by_id = {profile.id: profile for profile in profiles}
