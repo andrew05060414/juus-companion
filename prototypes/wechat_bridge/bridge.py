@@ -17,6 +17,11 @@ Kept from N12, unchanged in behavior:
   ERROR log on long disconnects;
 - logs and state files hold only ids, lengths and error types, never text.
 
+Also ported from N12's later commit 6a37f00: a message that failed twice with no
+reply yet no longer blocks its contact; a cut-off model reply is an error, never
+sent (see ``companion.py``); a failed save of the ``sending`` stage is retried
+instead of being recorded as "may have been sent".
+
 New: proactive messages composed by the companion are queued in the same
 ``pending`` list (``kind: proactive``) and go out through the same send path.
 """
@@ -195,14 +200,21 @@ class StateStore:
             return True
 
     def next_due(self, now: float) -> dict | None:
-        """Oldest due item; a contact's later items wait until its earlier one is finished."""
+        """Oldest due item; a contact's later items wait until its earlier one is finished.
+
+        Exception (N12 6a37f00): an earlier item that has failed twice and still has no
+        reply (stage "new") no longer blocks the ones after it, so one bad message cannot
+        hold a contact up for an hour. Once a reply exists ("ready", "sending") order holds.
+        """
         with self.lock:
-            seen: set = set()
+            blocked: set = set()
             for item in self.data["pending"]:
                 thread = item.get("thread")
-                if thread in seen:
+                if thread in blocked:
                     continue
-                seen.add(thread)
+                stuck = item.get("stage", "new") == "new" and int(item.get("attempts", 0)) >= 2
+                if not stuck:
+                    blocked.add(thread)
                 if item.get("next_try", 0) <= now:
                     return dict(item)
             return None
@@ -609,7 +621,16 @@ class BridgeWorker:
         if self.allowed is not None and wx_thread_id not in self.allowed:
             raise Skip("contact is not allow-listed and bound")
         # Persist "sending" first: if the process dies mid-send, the next run must not resend.
-        self.state.update_pending(item_id, stage="sending")
+        try:
+            self.state.update_pending(item_id, stage="sending")
+        except Exception as exc:  # noqa: BLE001
+            # Nothing was sent yet; undo the in-memory stage so the next attempt sends normally.
+            # "ready": the text exists (reply saved in the chat / proactive message composed).
+            with self.state.lock:
+                for p in self.state.data["pending"]:
+                    if p.get("id") == item_id:
+                        p["stage"] = "ready"
+            raise RetryLater(f"could not record send stage ({_safe_err(exc)})") from None
         try:
             self.wx.send_text(wx_thread_id, text, idem)
         except Exception as exc:  # noqa: BLE001

@@ -208,7 +208,8 @@ def build_backend(cfg: dict, logger: logging.Logger,
             raise CompanionConfigError(
                 f"model lane {binding.model_id} has no backend configured; refusing to answer "
                 "WeChat with demo replies")
-    router = GatewayRouter.from_profiles(profiles)
+    # A cut-off reply is an error (retried, never saved or sent): no half answers in WeChat.
+    router = GatewayRouter.from_profiles(profiles, reject_cut_off=True)
     db_path = Path(data_dir) / DB_NAME
     try:
         engine = LocalChatEngine(router=router, store=HistoryStore(db_path))

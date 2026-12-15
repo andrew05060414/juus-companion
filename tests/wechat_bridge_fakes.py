@@ -154,6 +154,8 @@ class FakeModel(_Server):
         self.lock = threading.Lock()
         self.requests: list[dict] = []
         self.fail_next = 0
+        # Next N answers are cut off by the provider (finish_reason "length").
+        self.cut_next = 0
         self._serve(self._make_handler())
 
     def calls(self, origin: str | None = None) -> list[dict]:
@@ -189,9 +191,17 @@ class FakeModel(_Server):
                     fail = fake.fail_next > 0
                     if fail:
                         fake.fail_next -= 1
+                    cut = not fail and fake.cut_next > 0
+                    if cut:
+                        fake.cut_next -= 1
                 if fail:
                     body = json.dumps({"error": "fake model down"}).encode()
                     self.send_response(503)
+                elif cut:
+                    body = json.dumps({"choices": [{
+                        "message": {"role": "assistant", "content": "<bubble>CUT-半截的</bubble>"},
+                        "finish_reason": "length"}]}).encode()
+                    self.send_response(200)
                 else:
                     content = fake._answer(payload)
                     body = json.dumps(
