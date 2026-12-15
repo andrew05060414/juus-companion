@@ -1,4 +1,4 @@
-"""In-memory local chat engine for the three-persona native prototype."""
+"""Local chat engine for the three-persona native prototype."""
 
 from __future__ import annotations
 
@@ -8,13 +8,15 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import count
+from uuid import uuid4
 
 from juus_server.bubbles import BUBBLE_TAG_RE, Bubble, parse_bubbles
 
+from .history import HistoryStore
+from .memory import LocalKeywordMemory, MemoryAdapter, MemoryHit, memory_block
 from .models import GatewayRouter, ModelProfile
 from .personas import PERSONA_BY_ID, PERSONAS, NativePersona
-from .prompt import DailyContext, build_messages
+from .prompt import DailyContext, build_messages, build_proactive_messages
 
 _ASTERISK_ACTION = re.compile(r"[*＊][\s\S]{1,160}?[*＊]")
 _TEMPLATE_MACRO = re.compile(r"\{\{[^{}\r\n]+\}\}")
@@ -31,6 +33,7 @@ class EngineReply:
     created_at: str
     elapsed_ms: int
     configured: bool
+    recalled: tuple[MemoryHit, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,10 +73,46 @@ def clean_model_output(text: str) -> str:
     return "\n".join(parts).strip()
 
 
+HISTORY_WINDOW = 14
+
+
 def _history_window(
-    items: Sequence[Mapping[str, str]], limit: int = 14
+    items: Sequence[Mapping[str, str]], limit: int = HISTORY_WINDOW
 ) -> tuple[dict[str, str], ...]:
     return tuple({"role": item["role"], "content": item["content"]} for item in items[-limit:])
+
+
+def _older_than_window(
+    items: Sequence[Mapping[str, str]], limit: int = HISTORY_WINDOW
+) -> Sequence[Mapping[str, str]]:
+    return items[:-limit] if len(items) > limit else ()
+
+
+def _unanswered_index(items: Sequence[Mapping[str, str]], user_text: str) -> int | None:
+    """Index of a trailing copy of ``user_text`` that never got a reply.
+
+    Sending the same text again after a failure is a retry of that message, so
+    the model must not see it twice. Proactive messages (``p-`` IDs) that
+    arrived after the failed message do not count as a reply to it.
+    """
+    for index in range(len(items) - 1, -1, -1):
+        row = items[index]
+        if row["role"] == "assistant" and str(row.get("id", "")).startswith("p-"):
+            continue
+        if row["role"] == "user" and row["content"] == user_text:
+            return index
+        return None
+    return None
+
+
+def _answered_turns(
+    items: Sequence[Mapping[str, str]], user_text: str
+) -> Sequence[Mapping[str, str]]:
+    """``items`` without the unanswered copy of ``user_text``, if there is one."""
+    index = _unanswered_index(items, user_text)
+    if index is None:
+        return items
+    return [*items[:index], *items[index + 1 :]]
 
 
 class LocalChatEngine:
@@ -83,12 +122,22 @@ class LocalChatEngine:
         router: GatewayRouter,
         personas: Mapping[str, NativePersona] | None = None,
         context: DailyContext | None = None,
+        store: HistoryStore | None = None,
+        memory: MemoryAdapter | None = None,
     ) -> None:
         self.router = router
+        self.memory = memory if memory is not None else LocalKeywordMemory()
         self.personas = dict(personas or PERSONA_BY_ID)
         self.context = context or DailyContext()
+        self._store = store
+        # Lanes without a real backend only hold canned demo replies: never mix
+        # them with saved history, in either direction.
+        self._saved_models = {profile.id for profile in router.profiles if profile.configured}
         self._histories: dict[tuple[str, str], list[dict[str, str]]] = {}
-        self._ids = count(1)
+        if store is not None:
+            self._histories = {
+                lane: rows for lane, rows in store.load().items() if lane[1] in self._saved_models
+            }
 
     def list_personas(self) -> list[dict[str, str]]:
         return [
@@ -123,13 +172,16 @@ class LocalChatEngine:
         model_id: str,
         user_text: str,
         include_context: bool = False,
+        include_memory: bool = True,
     ) -> EngineReply:
         return self._send(
             character_id=character_id,
             model_id=model_id,
             user_text=user_text,
             include_context=include_context,
+            include_memory=include_memory,
             prompt_history=None,
+            older=None,
         )
 
     def _send(
@@ -139,7 +191,9 @@ class LocalChatEngine:
         model_id: str,
         user_text: str,
         include_context: bool,
+        include_memory: bool,
         prompt_history: tuple[dict[str, str], ...] | None,
+        older: Sequence[Mapping[str, str]] | None,
     ) -> EngineReply:
         """Send one turn and record it in the ``(character_id, model_id)`` lane.
 
@@ -154,21 +208,33 @@ class LocalChatEngine:
             raise ValueError("message cannot be empty")
         key = (character_id, model_id)
         history = self._histories.setdefault(key, [])
+        answered = _answered_turns(history, text)
         if prompt_history is None:
-            prompt_history = _history_window(history)
-        user_row = {
-            "role": "user",
-            "content": text,
-            "id": f"u-{next(self._ids)}",
-            "at": self._now(),
-        }
+            prompt_history = _history_window(answered)
+        if older is None:
+            older = _older_than_window(answered)
+        recalled: tuple[MemoryHit, ...] = ()
+        if include_memory and older:
+            recalled = self.memory.recall(character_id=persona.id, query=text, older=older)
         prompt = build_messages(
             persona,
             history=prompt_history,
             user_text=text,
             context=self.context if include_context else None,
+            memory=memory_block(recalled) if recalled else None,
+            memory_sources=[hit.source_id for hit in recalled],
         )
-        history.append(user_row)
+        retry_index = _unanswered_index(history, text)
+        if retry_index is not None:
+            user_row = history[retry_index]
+        else:
+            user_row = {
+                "role": "user",
+                "content": text,
+                "id": f"u-{uuid4().hex}",
+                "at": self._now(),
+            }
+            self._record(key, user_row)
         started = time.monotonic()
         raw = self.router.complete(
             model_id,
@@ -188,14 +254,15 @@ class LocalChatEngine:
         assistant_content = "\n".join(
             f"<bubble>{bubble.text}</bubble>" for bubble in parsed.bubbles
         )
-        history.append(
+        self._record(
+            key,
             {
                 "role": "assistant",
                 "content": assistant_content,
-                "id": f"a-{next(self._ids)}",
+                "id": f"a-{uuid4().hex}",
                 "at": self._now(),
                 "model_id": model_id,
-            }
+            },
         )
         return EngineReply(
             model_id=model_id,
@@ -206,6 +273,7 @@ class LocalChatEngine:
             created_at=user_row["at"],
             elapsed_ms=elapsed_ms,
             configured=profile.configured,
+            recalled=recalled,
         )
 
     def compare(
@@ -215,6 +283,7 @@ class LocalChatEngine:
         user_text: str,
         include_context: bool = False,
         base_model_id: str | None = None,
+        include_memory: bool = True,
     ) -> dict[str, EngineReply | EngineError]:
         """Ask every model the same question over one shared history snapshot.
 
@@ -227,7 +296,11 @@ class LocalChatEngine:
         self._persona(character_id)
         base_id = base_model_id or self.router.profiles[0].id
         self._profile(base_id)
-        snapshot = _history_window(self._histories.get((character_id, base_id), []))
+        base_rows = _answered_turns(
+            self._histories.get((character_id, base_id), []), user_text.strip()
+        )
+        snapshot = _history_window(base_rows)
+        older = tuple(_older_than_window(base_rows))
         results: dict[str, EngineReply | EngineError] = {}
         with ThreadPoolExecutor(max_workers=len(self.router.profiles)) as executor:
             futures = {
@@ -237,7 +310,9 @@ class LocalChatEngine:
                     model_id=profile.id,
                     user_text=user_text,
                     include_context=include_context,
+                    include_memory=include_memory,
                     prompt_history=snapshot,
+                    older=older,
                 ): profile
                 for profile in self.router.profiles
             }
@@ -253,6 +328,49 @@ class LocalChatEngine:
                         configured=profile.configured,
                     )
         return results
+
+    def is_saved_lane(self, model_id: str) -> bool:
+        return model_id in self._saved_models
+
+    def compose_proactive(
+        self, *, character_id: str, model_id: str, trigger_type: str, note: str = ""
+    ) -> str:
+        """Ask the model to word a proactive message; nothing is recorded here."""
+        persona = self._persona(character_id)
+        self._profile(model_id)
+        prompt = build_proactive_messages(
+            persona,
+            history=_history_window(self._histories.get((character_id, model_id), [])),
+            trigger_type=trigger_type,
+            note=note,
+        )
+        raw = self.router.complete(
+            model_id,
+            messages=prompt.messages,
+            metadata={
+                "shape": "native-local-prototype",
+                "speaker_id": persona.id,
+                "origin": "proactive",
+                "trigger_type": trigger_type,
+                "model_profile": model_id,
+            },
+        )
+        parsed = parse_bubbles(clean_model_output(raw))
+        if not parsed.bubbles:
+            raise RuntimeError("model returned no usable chat bubble for a proactive message")
+        return "\n".join(f"<bubble>{bubble.text}</bubble>" for bubble in parsed.bubbles)
+
+    def show_saved_row(self, lane: tuple[str, str], row: dict[str, str]) -> None:
+        """Add a row that the caller already wrote to the store (or must not save)."""
+        lane_rows = self._histories.setdefault(lane, [])
+        if not any(item.get("id") == row["id"] for item in lane_rows):
+            lane_rows.append(row)
+
+    def _record(self, lane: tuple[str, str], row: dict[str, str]) -> None:
+        """Save before showing, so a message on screen is never only in memory."""
+        if self._store is not None and lane[1] in self._saved_models:
+            self._store.append(lane, row)
+        self._histories[lane].append(row)
 
     def _persona(self, character_id: str) -> NativePersona:
         try:

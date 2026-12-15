@@ -62,6 +62,8 @@ def build_messages(
     history: Sequence[Mapping[str, str]],
     user_text: str,
     context: DailyContext | None = None,
+    memory: str | None = None,
+    memory_sources: Sequence[str] = (),
 ) -> AssembledPrompt:
     messages: list[dict[str, str]] = [
         {"role": "system", "content": _persona_system_prompt(persona)},
@@ -81,6 +83,9 @@ def build_messages(
             }
         )
     messages.extend({"role": item["role"], "content": item["content"]} for item in history)
+    if memory:
+        # ADR-0004 §2: recalled memory goes after the recent window, before the new message.
+        messages.append({"role": "system", "content": memory})
     messages.append({"role": "user", "content": user_text})
     messages.append({"role": "system", "content": _mobile_post_instruction()})
     return AssembledPrompt(
@@ -89,7 +94,42 @@ def build_messages(
             "persona_id": persona.id,
             "history_messages": len(history),
             "context_injected": context is not None,
+            "memory_sources": list(memory_sources),
             "prompt_blocks": len(messages),
+            "format": "native-mobile-bubbles-v1",
+        },
+    )
+
+
+def build_proactive_messages(
+    persona: NativePersona,
+    *,
+    history: Sequence[Mapping[str, str]],
+    trigger_type: str,
+    note: str = "",
+) -> AssembledPrompt:
+    """Prompt for a message the character starts on her own (ADR-0004 §6).
+
+    The rules already decided *whether* to speak; the model only decides *how*.
+    A reminder's subject comes from the structured job, never from the model.
+    """
+    if trigger_type == "reminder":
+        task = (
+            f"现在由你主动给指挥官发消息，提醒这件事：「{note}」。"
+            "只提醒这件事本身，不要补充或改动时间、地点和细节。"
+        )
+    else:
+        task = "现在由你主动给指挥官发一条简短的问候或闲聊，不要假装刚收到他的消息。"
+    base = build_messages(persona, history=history, user_text="")
+    messages = [m for m in base.messages[:-2]]
+    messages.append({"role": "system", "content": task})
+    messages.append({"role": "system", "content": _mobile_post_instruction()})
+    return AssembledPrompt(
+        messages=tuple(messages),
+        trace={
+            "persona_id": persona.id,
+            "history_messages": len(history),
+            "trigger_type": trigger_type,
             "format": "native-mobile-bubbles-v1",
         },
     )

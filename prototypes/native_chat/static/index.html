@@ -32,6 +32,26 @@
         <dl id="context-slots"></dl>
         <p class="hint">只读注入；模型不会修改这些槽位。</p>
       </section>
+      <section class="context-card">
+        <div class="context-head">
+          <h2>长期记忆</h2>
+          <label class="switch"><input id="memory-toggle" type="checkbox" checked><span></span></label>
+        </div>
+        <p class="hint">超出最近 14 条的旧话，按关键词找回相关的几句给她看；只在本机，不写 Chronicle。</p>
+      </section>
+      <section class="context-card" id="proactive-card">
+        <div class="context-head">
+          <h2>主动发言（当前角色）</h2>
+          <label class="switch"><input id="proactive-toggle" type="checkbox"><span></span></label>
+        </div>
+        <p id="proactive-rules" class="hint">默认关闭。</p>
+        <div class="proactive-form">
+          <input id="proactive-note" maxlength="80" placeholder="提醒内容（空着＝问候）">
+          <input id="proactive-delay" type="number" min="0" max="86400" value="10" title="多少秒后">
+          <button type="button" id="proactive-button">秒后来找我</button>
+        </div>
+        <ol id="proactive-jobs" class="proactive-jobs"></ol>
+      </section>
     </aside>
 
     <section class="phone-wrap">
