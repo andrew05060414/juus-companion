@@ -106,6 +106,7 @@ class GatewayRouter:
         profiles: Sequence[ModelProfile],
         *,
         timeout_seconds: float = 45.0,
+        reject_cut_off: bool = False,
     ) -> GatewayRouter:
         gateways: dict[str, ModelGateway] = {}
         for profile in profiles:
@@ -115,6 +116,7 @@ class GatewayRouter:
                     model=profile.model_name,
                     api_key_env=profile.api_key_env,
                     timeout_seconds=timeout_seconds,
+                    reject_cut_off=reject_cut_off,
                 )
         return cls(gateways, profiles)
 

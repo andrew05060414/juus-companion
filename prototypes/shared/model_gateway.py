@@ -14,6 +14,10 @@ class ModelGatewayError(RuntimeError):
     """Raised when an OpenAI-compatible response cannot be consumed."""
 
 
+# finish_reason values meaning the text stopped before the model finished its answer.
+CUT_OFF_FINISH_REASONS = frozenset({"length", "content_filter"})
+
+
 class ModelGateway(Protocol):
     def complete(
         self,
@@ -34,11 +38,15 @@ class OpenAICompatibleGateway:
         model: str,
         api_key_env: str = "JUUS_MODEL_API_KEY",
         timeout_seconds: float = 10.0,
+        reject_cut_off: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key_env = api_key_env
         self.timeout_seconds = timeout_seconds
+        # When set, a reply the provider cut off (token limit, content filter) is an
+        # error instead of text: the WeChat bridge must never send half an answer.
+        self.reject_cut_off = reject_cut_off
 
     def complete(
         self,
@@ -70,6 +78,9 @@ class OpenAICompatibleGateway:
             content = body["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelGatewayError("model gateway response lacks choices[0].message.content") from exc
+        finish_reason = body["choices"][0].get("finish_reason")
+        if self.reject_cut_off and finish_reason in CUT_OFF_FINISH_REASONS:
+            raise ModelGatewayError(f"model reply was cut off (finish_reason={finish_reason})")
         if isinstance(content, str) and content.strip():
             return content
         if isinstance(content, list):

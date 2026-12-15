@@ -173,7 +173,20 @@ class LocalChatEngine:
         user_text: str,
         include_context: bool = False,
         include_memory: bool = True,
+        user_row_id: str | None = None,
+        reply_row_id: str | None = None,
     ) -> EngineReply:
+        """Send one turn.
+
+        ``user_row_id`` / ``reply_row_id`` give the two rows fixed IDs (used by
+        the WeChat bridge, keyed by the WeChat message): if the reply row is
+        already saved it is returned without calling the model, and if only
+        the user row is saved this call is a retry of it.
+        """
+        if reply_row_id is not None:
+            saved = self._row((character_id, model_id), reply_row_id)
+            if saved is not None:
+                return self._saved_reply(character_id, model_id, saved)
         return self._send(
             character_id=character_id,
             model_id=model_id,
@@ -182,6 +195,37 @@ class LocalChatEngine:
             include_memory=include_memory,
             prompt_history=None,
             older=None,
+            user_row_id=user_row_id,
+            reply_row_id=reply_row_id,
+        )
+
+    def refresh(self) -> None:
+        """Reload saved history, e.g. rows another process (the web page) wrote."""
+        if self._store is None:
+            return
+        loaded = {
+            lane: rows for lane, rows in self._store.load().items() if lane[1] in self._saved_models
+        }
+        for lane, rows in self._histories.items():
+            if lane[1] not in self._saved_models:
+                loaded[lane] = rows
+        self._histories = loaded
+
+    def _row(self, lane: tuple[str, str], row_id: str) -> dict[str, str] | None:
+        return next((row for row in self._histories.get(lane, []) if row.get("id") == row_id), None)
+
+    def _saved_reply(self, character_id: str, model_id: str, row: dict[str, str]) -> EngineReply:
+        profile = self._profile(model_id)
+        parsed = parse_bubbles(row["content"])
+        return EngineReply(
+            model_id=model_id,
+            model_label=profile.label,
+            bubbles=parsed.bubbles,
+            raw_reply=row["content"],
+            warnings=(),
+            created_at=row["at"],
+            elapsed_ms=0,
+            configured=profile.configured,
         )
 
     def _send(
@@ -194,6 +238,8 @@ class LocalChatEngine:
         include_memory: bool,
         prompt_history: tuple[dict[str, str], ...] | None,
         older: Sequence[Mapping[str, str]] | None,
+        user_row_id: str | None = None,
+        reply_row_id: str | None = None,
     ) -> EngineReply:
         """Send one turn and record it in the ``(character_id, model_id)`` lane.
 
@@ -208,7 +254,12 @@ class LocalChatEngine:
             raise ValueError("message cannot be empty")
         key = (character_id, model_id)
         history = self._histories.setdefault(key, [])
-        answered = _answered_turns(history, text)
+        saved_user = self._row(key, user_row_id) if user_row_id is not None else None
+        if saved_user is not None:
+            # A retry of a message that is already saved under its fixed ID.
+            answered = [row for row in history if row is not saved_user]
+        else:
+            answered = _answered_turns(history, text)
         if prompt_history is None:
             prompt_history = _history_window(answered)
         if older is None:
@@ -224,14 +275,16 @@ class LocalChatEngine:
             memory=memory_block(recalled) if recalled else None,
             memory_sources=[hit.source_id for hit in recalled],
         )
-        retry_index = _unanswered_index(history, text)
-        if retry_index is not None:
+        retry_index = None if user_row_id is not None else _unanswered_index(history, text)
+        if saved_user is not None:
+            user_row = saved_user
+        elif retry_index is not None:
             user_row = history[retry_index]
         else:
             user_row = {
                 "role": "user",
                 "content": text,
-                "id": f"u-{uuid4().hex}",
+                "id": user_row_id or f"u-{uuid4().hex}",
                 "at": self._now(),
             }
             self._record(key, user_row)
@@ -259,7 +312,7 @@ class LocalChatEngine:
             {
                 "role": "assistant",
                 "content": assistant_content,
-                "id": f"a-{uuid4().hex}",
+                "id": reply_row_id or f"a-{uuid4().hex}",
                 "at": self._now(),
                 "model_id": model_id,
             },
