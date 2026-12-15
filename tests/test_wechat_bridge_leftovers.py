@@ -160,3 +160,46 @@ def test_state_file_of_the_n12_bridge_can_be_taken_over(tmp_path, wechat, model,
     assert wechat.sent_texts() == ["REPLY-旧桥收下没回的"]
     assert wait_until(lambda: "m2" in bridge.failed_ids(), 5)
     assert any(q == "after=1" for q in wechat.stream_queries)
+
+
+# ---- review: a reply that is cut off every time ---------------------------------------
+
+
+class _AlwaysCutOff:
+    """Backend whose model cuts off every answer to message "a"; "b" is answered."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def reply(self, _thread, message_id, _body):
+        self.calls.append(message_id)
+        if message_id == "a":
+            raise ModelGatewayError("model reply was cut off (finish_reason=length)")
+        return "answer to b"
+
+
+def test_always_cut_off_reply_is_asked_a_bounded_number_of_times(tmp_path):
+    """No endless re-asking (quota) and no endless blocking: "a" is asked max_attempts
+    times then listed as failed; after its 2nd failure the contact's next message goes."""
+    now = time.time()
+    state = _store(tmp_path, [
+        {"id": "a", "thread": "t", "attempts": 0, "next_try": 0, "stage": "new", "enqueued_at": now},
+        {"id": "b", "thread": "t", "attempts": 0, "next_try": 0, "stage": "new", "enqueued_at": now},
+    ])
+    wx, backend = _WX(), _AlwaysCutOff()
+    worker = bridge_mod.BridgeWorker({"retry_base_seconds": 1000}, state, wx,
+                                     logging.getLogger("leftovers"), backend)
+    assert worker.process_due()  # a: 1st failure, retry far in the future
+    assert not worker.process_due()  # b still waits behind a (order kept)
+    for _ in range(50):
+        if worker.process_due():
+            continue
+        if not state.data["pending"]:
+            break
+        for item in state.data["pending"]:
+            item["next_try"] = 0  # nothing due: let time pass until the next retry
+    assert backend.calls.count("a") == worker.max_attempts == 8
+    assert backend.calls.index("b") == 2  # answered right after a's 2nd failure
+    assert [args[1] for args in wx.sent] == ["answer to b"]
+    assert state.data["pending"] == []
+    assert [f["id"] for f in state.data["failed"]] == ["a"]
