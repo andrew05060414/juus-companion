@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 from pipeline.fetcher.client import Fetcher, compute_sha256
 from pipeline.fetcher.sources import SourceItem

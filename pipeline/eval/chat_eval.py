@@ -19,7 +19,6 @@ import hashlib
 import json
 import os
 import re
-import statistics
 import time
 import urllib.error
 import urllib.request

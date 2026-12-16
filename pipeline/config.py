@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 # Project root (directory containing AGENTS.md, docs, pipeline, etc.)
 ROOT_DIR = Path(__file__).resolve().parent.parent

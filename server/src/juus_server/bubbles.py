@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 BubbleKind = Literal["text", "voice", "sticker"]
-_TAGS = re.compile(r"<bubble\s*>(.*?)</bubble\s*>", re.DOTALL | re.IGNORECASE)
-_TAG_EDGE = re.compile(r"</?bubble\s*>", re.IGNORECASE)
+BUBBLE_TAG_RE = re.compile(r"<bubble\s*>(.*?)</bubble\s*>", re.DOTALL | re.IGNORECASE)
+BUBBLE_EDGE_RE = re.compile(r"</?bubble\s*>", re.IGNORECASE)
 _MEDIA = re.compile(r"\[(语音|表情)[ \t]*[:：][ \t]*([^\]\r\n]*)\]")
 _MEDIA_START = re.compile(r"\[(?:语音|表情)\s*[:：]")
 
@@ -131,16 +131,16 @@ def parse_bubbles(
     Invalid or mixed media bubbles are dropped before cleanup or length splitting.
     Partial tags are recovered only when there are no complete tagged bubbles.
     """
-    matches = list(_TAGS.finditer(output))
+    matches = list(BUBBLE_TAG_RE.finditer(output))
     warnings: list[TraceWarning] = []
     if matches:
         sources = [match.group(1) for match in matches]
-        outside = _TAGS.sub("", output).strip()
+        outside = BUBBLE_TAG_RE.sub("", output).strip()
         if outside:
             warnings.append(TraceWarning("outside_tags_ignored"))
     else:
         warnings.append(TraceWarning("fallback_split"))
-        sources = _fallback_sources(_TAG_EDGE.sub("\n", output), policy.strip_actions)
+        sources = _fallback_sources(BUBBLE_EDGE_RE.sub("\n", output), policy.strip_actions)
 
     bubbles = []
     for index, source in enumerate(sources):
@@ -168,7 +168,7 @@ def parse_bubbles(
         if policy.strip_actions:
             source = _without_actions(source)
         # Remaining broken tag edges are format, not dialogue.
-        source = _TAG_EDGE.sub("", source)
+        source = BUBBLE_EDGE_RE.sub("", source)
         bubbles.extend(Bubble("text", text) for text in _short_parts(source, policy.max_chars))
 
     if len(bubbles) > policy.max_bubbles:

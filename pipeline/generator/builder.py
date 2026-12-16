@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import asdict
 from typing import Dict, List, Optional
@@ -11,7 +10,6 @@ from pipeline.config import DEFAULT_GAME_STATE
 from pipeline.extractor.models import CharacterRawMaterial
 from pipeline.generator.llm_client import LLMClient
 from pipeline.generator.lorebook import (
-    assemble_three_layer_lorebook,
     build_l2_entries_for_character,
 )
 from server.src.juus_server.bubbles import DEFAULT_BUBBLE_POLICY, BubblePolicy, render_bubbles
