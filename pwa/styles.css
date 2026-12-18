@@ -851,14 +851,12 @@ textarea {
   margin-bottom: 6px;
   padding: 5px 8px;
   border-radius: 8px;
-  border-left: 3px solid var(--accent-blue);
   background: var(--bg-quote);
   font-size: 12px;
   line-height: 1.35;
 }
 
 .msg-row.user .quote-box {
-  border-left-color: rgba(255, 255, 255, 0.8);
   background: var(--bg-quote-user);
 }
 
@@ -964,7 +962,6 @@ textarea {
   padding: 6px 10px;
   border-radius: 10px;
   background: var(--bg-surface-muted);
-  border-left: 3px solid var(--accent-blue);
   font-size: 12px;
 }
 
