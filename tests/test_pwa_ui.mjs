@@ -699,6 +699,117 @@ async function testApiClientFallbackAndConversationFiltering() {
   assert.deepEqual(filtered.map((c) => c.id), ['g1']);
 }
 
+async function testQuoteReplyPreservedAfterReloadAndMissingPlaceholder() {
+  const backend = createInMemoryStage1Backend();
+
+  const env1 = createFakeDom({ viewportWidth: 1024 });
+  globalThis.document = env1.rootDocument;
+  const app1 = createJuusPwaApp({
+    rootDocument: env1.rootDocument,
+    rootWindow: env1.rootWindow,
+    fetchImpl: backend.fetch,
+    storage: env1.storage,
+    sleepImpl: async () => {},
+  });
+  await app1.bootstrap();
+
+  // First turn to obtain a persisted assistant message without reply_to_text on server.
+  await app1.sendCurrentMessage('今天港区海况怎么样');
+  const firstMsgs = app1.state.messagesByConversation.get('dm:belfast');
+  const assistantBubble = firstMsgs.find((m) => m.role === 'assistant');
+  assert.ok(assistantBubble, 'assistant reply exists before quoting');
+
+  // Click the reply button on the assistant bubble and send a quoted follow-up.
+  const quoteButtons = env1.byId.get('timeline').querySelectorAll('.bubble-action-btn');
+  assert.ok(quoteButtons.length >= 2);
+  quoteButtons[1].dispatch('click');
+  assert.equal(app1.state.replyTarget?.id, assistantBubble.id);
+
+  await app1.sendCurrentMessage('收到，那辛苦你了');
+  const liveQuotes = env1.byId.get('timeline').querySelectorAll('.quote-box');
+  assert.equal(liveQuotes.length, 1, 'quote box renders live right after sending');
+  assert.ok(liveQuotes[0].textContent.includes(assistantBubble.content));
+
+  // Inject a message whose reply_to_message_id references an unloaded/deleted message.
+  const storedList = backend.messages.get('dm:belfast');
+  // Strip any non-server display fields to match real PR #59 store payloads.
+  for (const item of storedList) {
+    delete item.reply_to_text;
+    delete item.reply_to_sender;
+    if (item.role === 'assistant') delete item.sender_name;
+  }
+  storedList.push({
+    id: 'srv-u-orphan-quote',
+    conversation_id: 'dm:belfast',
+    role: 'user',
+    sender_type: 'user',
+    sender_id: 'commander',
+    content: '之前那条记录还在吗',
+    created_at: '2026-12-18T10:10:00Z',
+    read_at: '2026-12-18T10:10:01Z',
+    reply_to_message_id: 'msg:deleted-or-unloaded',
+  });
+
+  // Simulate full page reload with fresh DOM & app instance.
+  const env2 = createFakeDom({ viewportWidth: 1024 });
+  globalThis.document = env2.rootDocument;
+  const app2 = createJuusPwaApp({
+    rootDocument: env2.rootDocument,
+    rootWindow: env2.rootWindow,
+    fetchImpl: backend.fetch,
+    storage: env2.storage,
+    sleepImpl: async () => {},
+  });
+  await app2.bootstrap();
+  await app2.selectConversation('dm:belfast');
+
+  const reloadedQuotes = env2.byId.get('timeline').querySelectorAll('.quote-box');
+  assert.equal(
+    reloadedQuotes.length,
+    2,
+    'both resolved quote reply and missing-target placeholder should render after reload'
+  );
+  assert.ok(
+    reloadedQuotes[0].textContent.includes('贝尔法斯特'),
+    'resolved quote after reload shows original sender display name'
+  );
+  assert.ok(
+    reloadedQuotes[0].textContent.includes(assistantBubble.content),
+    'resolved quote after reload shows original message content'
+  );
+  assert.ok(
+    reloadedQuotes[1].textContent.includes('原消息'),
+    'missing quote target after reload renders fallback placeholder'
+  );
+}
+
+async function testBootstrapShowsOfflineWhenAllEndpointsFail() {
+  const all404Fetch = async () => createJsonMockResponse({ detail: 'not found' }, 404);
+
+  const client = createJuusApiClient({ baseUrl: '', fetchImpl: all404Fetch });
+  await assert.rejects(
+    () => client.fetchBootstrap(),
+    (error) => error && error.status === 404,
+    'fetchBootstrap must reject when bootstrap and all split endpoints return 404'
+  );
+
+  const env = createFakeDom({ viewportWidth: 1024 });
+  globalThis.document = env.rootDocument;
+  const app = createJuusPwaApp({
+    rootDocument: env.rootDocument,
+    rootWindow: env.rootWindow,
+    fetchImpl: all404Fetch,
+    storage: env.storage,
+    sleepImpl: async () => {},
+  });
+  await app.bootstrap();
+  assert.equal(
+    env.byId.get('connection-status').textContent,
+    '离线预览（等待服务端）',
+    'header status must report offline when no backend API responds'
+  );
+}
+
 async function main() {
   const cases = [
     ['PWA manifest and shell assets (zero media)', testManifestAndAssetsZeroMedia],
@@ -707,6 +818,8 @@ async function main() {
     ['Local avatar graceful fallback to faction monogram badge', testAvatarGracefulFallbackToFactionBadge],
     ['Direct + group SSE chat, secretary pinning, export, clear & reload persistence', testDirectAndGroupFlowWithSseDelaysAndReloadPersistence],
     ['API client /v1 fallback and conversation filtering', testApiClientFallbackAndConversationFiltering],
+    ['Quote reply preserved after reload with missing-target placeholder', testQuoteReplyPreservedAfterReloadAndMissingPlaceholder],
+    ['Bootstrap reports offline when all API endpoints fail', testBootstrapShowsOfflineWhenAllEndpointsFail],
   ];
 
   let failed = 0;

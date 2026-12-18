@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import importlib
 import json
 import shutil
+import socket
 import sqlite3
 import subprocess
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -57,7 +61,8 @@ class _SqliteStage1HarnessServer(HTTPServer):
                     sender_name TEXT NOT NULL,
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    read_at TEXT
+                    read_at TEXT,
+                    reply_to_message_id TEXT
                 );
                 CREATE TABLE IF NOT EXISTS secretary_state (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -107,7 +112,8 @@ class _SqliteStage1Handler(BaseHTTPRequestHandler):
             conv_id = unquote(parsed.path.split("/")[4])
             with self.server._connect() as conn:
                 rows = conn.execute(
-                    "SELECT id, conversation_id, role, sender_id, sender_name, content, created_at, read_at "
+                    "SELECT id, conversation_id, role, sender_id, sender_name, content, "
+                    "created_at, read_at, reply_to_message_id "
                     "FROM messages WHERE conversation_id = ? ORDER BY rowid ASC",
                     (conv_id,),
                 ).fetchall()
@@ -172,9 +178,13 @@ class _SqliteStage1Handler(BaseHTTPRequestHandler):
                 ).fetchone()
                 members = json.loads(row["member_ids"])
                 user_id = f"u-{payload.get('client_message_id', '1')}"
+                reply_to_message_id = payload.get("reply_to_message_id") or payload.get(
+                    "reply_to_id"
+                )
                 conn.execute(
-                    "INSERT INTO messages VALUES (?, ?, 'user', 'user', '指挥官', ?, '2026-12-18T12:00:00Z', '2026-12-18T12:00:01Z')",
-                    (user_id, conv_id, payload["content"]),
+                    "INSERT INTO messages VALUES (?, ?, 'user', 'user', '指挥官', ?, "
+                    "'2026-12-18T12:00:00Z', '2026-12-18T12:00:01Z', ?)",
+                    (user_id, conv_id, payload["content"], reply_to_message_id),
                 )
                 speaker = members[0]
                 bubbles = [
@@ -201,7 +211,7 @@ class _SqliteStage1Handler(BaseHTTPRequestHandler):
                 ]
                 for bubble in bubbles:
                     conn.execute(
-                        "INSERT INTO messages VALUES (?, ?, 'assistant', ?, ?, ?, ?, NULL)",
+                        "INSERT INTO messages VALUES (?, ?, 'assistant', ?, ?, ?, ?, NULL, NULL)",
                         (
                             bubble["id"],
                             conv_id,
@@ -291,7 +301,7 @@ def test_pwa_frontend_node_regression_suite() -> None:
         check=False,
     )
     assert result.returncode == 0, f"PWA JS regression failed:\n{result.stdout}\n{result.stderr}"
-    assert "Summary: 6/6 passed" in result.stdout
+    assert "Summary: 8/8 passed" in result.stdout
 
 
 def test_pwa_e2e_against_real_sqlite_sse_http_server_and_reload(tmp_path: Path) -> None:
@@ -307,9 +317,15 @@ def test_pwa_e2e_against_real_sqlite_sse_http_server_and_reload(tmp_path: Path) 
     try:
         base_url = f"http://127.0.0.1:{server.server_port}"
         api_module_url = (REPO_ROOT / "pwa" / "src" / "api.js").resolve().as_uri()
+        state_module_url = (REPO_ROOT / "pwa" / "src" / "state.js").resolve().as_uri()
+        ui_module_url = (REPO_ROOT / "pwa" / "src" / "ui.js").resolve().as_uri()
+        chars_module_url = (REPO_ROOT / "pwa" / "src" / "characters.js").resolve().as_uri()
         script = f"""
 import assert from 'node:assert/strict';
 import {{ createJuusApiClient }} from {json.dumps(api_module_url)};
+import {{ DEFAULT_CHARACTERS, normalizeCharacter }} from {json.dumps(chars_module_url)};
+import {{ normalizeMessage }} from {json.dumps(state_module_url)};
+import {{ resolveReplyQuote }} from {json.dumps(ui_module_url)};
 
 const api = createJuusApiClient({{ baseUrl: {json.dumps(base_url)} }});
 const boot = await api.fetchBootstrap();
@@ -325,6 +341,19 @@ await api.sendMessageStream(
 );
 assert.deepEqual(directEvents.map((e) => e.event), ['read', 'typing', 'bubble', 'bubble', 'turn_done']);
 
+// 1b. Quote-reply to the persisted assistant bubble and verify resolution after reload
+const quotedTarget = directEvents.find((e) => e.event === 'bubble').data.message;
+await api.sendMessageStream(
+  {{ id: 'dm:belfast', type: 'direct', character_id: 'belfast' }},
+  {{
+    content: '那就麻烦你了',
+    client_message_id: 'e2e-quote-1',
+    character_id: 'belfast',
+    reply_to_message_id: quotedTarget.id,
+  }},
+  {{ onEvent: () => {{}} }}
+);
+
 // 2. Create group + send group SSE message
 const group = await api.createGroup({{ title: '港区夜茶', character_ids: ['belfast', 'ulrich'] }});
 const groupEvents = [];
@@ -335,11 +364,19 @@ await api.sendMessageStream(
 );
 assert.equal(groupEvents.filter((e) => e.event === 'bubble').length, 2);
 
-// 3. Simulate reload: fetch persisted history from SQLite
-const directHistory = await api.fetchMessages('dm:belfast');
+// 3. Simulate reload: fetch persisted history from SQLite and resolve quote from reply_to_message_id
+const directHistory = (await api.fetchMessages('dm:belfast')).map((m) =>
+  normalizeMessage(m, 'dm:belfast')
+);
 const groupHistory = await api.fetchMessages(group.id);
-assert.equal(directHistory.length, 3);
+assert.equal(directHistory.length, 6);
 assert.equal(groupHistory.length, 3);
+const messagesById = new Map(directHistory.map((m) => [m.id, m]));
+const charsById = new Map(DEFAULT_CHARACTERS.map((c) => [c.id, normalizeCharacter(c)]));
+const quotedMsg = directHistory.find((m) => m.reply_to_id === quotedTarget.id);
+assert.ok(quotedMsg, 'reloaded history keeps reply_to_id');
+const resolved = resolveReplyQuote(quotedMsg, messagesById, charsById, {{ title: '贝尔法斯特' }});
+assert.equal(resolved.text, quotedTarget.content);
 console.log('E2E_OK');
 """
         run_path = tmp_path / "run_e2e.mjs"
@@ -357,6 +394,205 @@ console.log('E2E_OK');
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class _FakeRealStage1Gateway:
+    """Deterministic fake gateway for testing real juus_server.app.create_app E2E."""
+
+    async def complete(
+        self,
+        *,
+        messages: Sequence[Mapping[str, str]],
+        metadata: Mapping[str, str] | None = None,
+        max_tokens: int | None = None,
+        model: str | None = None,
+    ) -> str:
+        del messages, max_tokens, model
+        speaker = (metadata or {}).get("speaker_id", "belfast")
+        if speaker == "belfast":
+            return "<bubble>贝尔法斯特收到，指挥官。</bubble><bubble>红茶这就端来。</bubble>"
+        return "<bubble>收到消息了。</bubble>"
+
+    async def aclose(self) -> None:
+        return None
+
+
+def test_pwa_e2e_against_real_stage1_create_app_with_cors_and_quote_reload(
+    tmp_path: Path,
+) -> None:
+    try:
+        app_module = importlib.import_module("juus_server.app")
+        config_module = importlib.import_module("juus_server.config")
+        uvicorn = importlib.import_module("uvicorn")
+    except ImportError:
+        pytest.skip("requires Stage 1 server (PR #59) juus_server.app.create_app and uvicorn")
+
+    create_app = getattr(app_module, "create_app", None)
+    settings_cls = getattr(config_module, "Settings", None)
+    if create_app is None or settings_cls is None:
+        pytest.skip("requires Stage 1 server (PR #59) create_app and Settings")
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None
+
+    avatars_dir = tmp_path / "avatars"
+    avatars_dir.mkdir()
+    pwa_server = PwaStaticServer(("127.0.0.1", 0), avatars_dir=avatars_dir)
+    pwa_thread = Thread(target=pwa_server.serve_forever, daemon=True)
+    pwa_thread.start()
+    pwa_origin = f"http://127.0.0.1:{pwa_server.server_port}"
+
+    api_port = _find_free_port()
+    api_origin = f"http://127.0.0.1:{api_port}"
+    settings = settings_cls(
+        environment="test",
+        model_base_url="https://gateway.invalid/v1",
+        model_api_key="test-only-not-a-secret",
+        model_name="fictional-model",
+        database_url=f"sqlite:///{(tmp_path / 'real_stage1.sqlite3').as_posix()}",
+        avatars_dir=avatars_dir.as_posix(),
+        debounce_ms=0,
+        typing_ms_per_char=0.0,
+        cors_origins=(pwa_origin,),
+    )
+    app = create_app(settings=settings, gateway=_FakeRealStage1Gateway())
+    uv_config = uvicorn.Config(app, host="127.0.0.1", port=api_port, log_level="error")
+    uv_server = uvicorn.Server(uv_config)
+    uv_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    api_thread = Thread(target=uv_server.run, daemon=True)
+    api_thread.start()
+
+    try:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"{api_origin}/api/v1/health", timeout=1) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+        else:
+            pytest.fail("real Stage 1 create_app server did not become healthy in time")
+
+        api_module_url = (REPO_ROOT / "pwa" / "src" / "api.js").resolve().as_uri()
+        state_module_url = (REPO_ROOT / "pwa" / "src" / "state.js").resolve().as_uri()
+        ui_module_url = (REPO_ROOT / "pwa" / "src" / "ui.js").resolve().as_uri()
+        chars_module_url = (REPO_ROOT / "pwa" / "src" / "characters.js").resolve().as_uri()
+        script = f"""
+import assert from 'node:assert/strict';
+import {{ createJuusApiClient }} from {json.dumps(api_module_url)};
+import {{ normalizeCharacter }} from {json.dumps(chars_module_url)};
+import {{ normalizeMessage }} from {json.dumps(state_module_url)};
+import {{ resolveReplyQuote }} from {json.dumps(ui_module_url)};
+
+const pwaOrigin = {json.dumps(pwa_origin)};
+const apiOrigin = {json.dumps(api_origin)};
+
+// 1. Static-only PWA host without backend API must fail bootstrap (offline, never connected).
+const staticClient = createJuusApiClient({{ baseUrl: pwaOrigin }});
+await assert.rejects(() => staticClient.fetchBootstrap(), (err) => err && err.status === 404);
+
+// 2. Verify CORS preflight and cross-origin bootstrap against real PR #59 create_app.
+const preflight = await fetch(`${{apiOrigin}}/api/v1/conversations/dm%3Abelfast/messages?stream=true`, {{
+  method: 'OPTIONS',
+  headers: {{
+    Origin: pwaOrigin,
+    'Access-Control-Request-Method': 'POST',
+    'Access-Control-Request-Headers': 'content-type',
+  }},
+}});
+assert.equal(preflight.status, 200);
+assert.equal(preflight.headers.get('access-control-allow-origin'), pwaOrigin);
+
+const corsFetch = (url, options = {{}}) =>
+  fetch(url, {{
+    ...options,
+    headers: {{
+      ...(options.headers || {{}}),
+      Origin: pwaOrigin,
+    }},
+  }});
+
+const client = createJuusApiClient({{ baseUrl: apiOrigin, fetchImpl: corsFetch }});
+const boot = await client.fetchBootstrap();
+assert.equal(boot.characters.length, 5);
+assert.equal(boot.secretary_character_id, 'belfast');
+const charsById = new Map(boot.characters.map((c) => [c.id, normalizeCharacter(c)]));
+
+// 3. Send direct message via SSE, then quote-reply to the persisted assistant bubble.
+const firstEvents = [];
+await client.sendMessageStream(
+  {{ id: 'dm:belfast', type: 'direct', character_id: 'belfast' }},
+  {{ content: '贝尔法斯特，在吗', character_id: 'belfast' }},
+  {{ onEvent: (evt) => firstEvents.push(evt) }}
+);
+const firstBubble = firstEvents.find((e) => e.event === 'bubble')?.data?.message;
+assert.ok(firstBubble && firstBubble.id, 'real server returns persisted assistant bubble id');
+assert.equal(firstBubble.content, '贝尔法斯特收到，指挥官。');
+
+const secondEvents = [];
+await client.sendMessageStream(
+  {{ id: 'dm:belfast', type: 'direct', character_id: 'belfast' }},
+  {{
+    content: '好的，谢谢',
+    character_id: 'belfast',
+    reply_to_message_id: firstBubble.id,
+  }},
+  {{ onEvent: (evt) => secondEvents.push(evt) }}
+);
+assert.ok(secondEvents.some((e) => e.event === 'turn_done'));
+
+// 4. Reload persisted history from real SQLite and resolve quote box from reply_to_message_id.
+const reloaded = (await client.fetchMessages('dm:belfast')).map((m) =>
+  normalizeMessage(m, 'dm:belfast')
+);
+const quotedMsg = reloaded.find((m) => m.reply_to_id === firstBubble.id);
+assert.ok(quotedMsg, 'real server persists reply_to_message_id across reload');
+assert.equal(quotedMsg.reply_to_text, null, 'real server does not embed reply_to_text');
+
+const messagesById = new Map(reloaded.map((m) => [m.id, m]));
+const resolved = resolveReplyQuote(quotedMsg, messagesById, charsById, {{ title: '贝尔法斯特' }});
+assert.deepEqual(resolved, {{
+  sender: '贝尔法斯特',
+  text: '贝尔法斯特收到，指挥官。',
+}});
+
+// 5. Missing quote target resolves to fallback placeholder.
+const missingResolved = resolveReplyQuote(
+  {{ reply_to_id: 'msg:not-loaded', reply_to_text: null, reply_to_sender: null }},
+  messagesById,
+  charsById,
+  {{ title: '贝尔法斯特' }}
+);
+assert.deepEqual(missingResolved, {{
+  sender: '引用消息',
+  text: '原消息已不可见',
+}});
+console.log('REAL_STAGE1_E2E_OK');
+"""
+        run_path = tmp_path / "run_real_stage1_e2e.mjs"
+        run_path.write_text(script, encoding="utf-8")
+        result = subprocess.run(
+            [node_bin, str(run_path)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, f"Real Stage 1 E2E failed:\n{result.stdout}\n{result.stderr}"
+        assert "REAL_STAGE1_E2E_OK" in result.stdout
+    finally:
+        uv_server.should_exit = True
+        api_thread.join(timeout=5)
+        pwa_server.shutdown()
+        pwa_server.server_close()
+        pwa_thread.join(timeout=2)
 
 
 def test_pwa_directory_passes_repository_material_guard() -> None:

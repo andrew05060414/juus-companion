@@ -223,6 +223,38 @@ function renderBubbleContent(content, doc = globalThis.document) {
   return fragment;
 }
 
+function resolveMessageSenderDisplay(msg, charactersById, conv) {
+  if (msg.role === 'user') return '指挥官';
+  const senderChar = charactersById.get(msg.sender_id);
+  return msg.sender_name || senderChar?.display_name || conv.title;
+}
+
+export function resolveReplyQuote(msg, messagesById, charactersById, conv) {
+  if (!msg?.reply_to_text && !msg?.reply_to_id) return null;
+
+  const target = msg.reply_to_id ? messagesById.get(msg.reply_to_id) || null : null;
+  if (msg.reply_to_text) {
+    return {
+      sender:
+        msg.reply_to_sender ||
+        (target ? resolveMessageSenderDisplay(target, charactersById, conv) : '引用'),
+      text: msg.reply_to_text,
+    };
+  }
+
+  if (target) {
+    return {
+      sender: msg.reply_to_sender || resolveMessageSenderDisplay(target, charactersById, conv),
+      text: target.content || '（空消息）',
+    };
+  }
+
+  return {
+    sender: msg.reply_to_sender || '引用消息',
+    text: '原消息已不可见',
+  };
+}
+
 export function renderTimeline(
   container,
   state,
@@ -240,6 +272,13 @@ export function renderTimeline(
 
   const messages = state.messagesByConversation.get(conv.id) || [];
   const charactersById = new Map(state.characters.map((c) => [c.id, c]));
+  const messagesById = new Map();
+  for (const item of messages) {
+    if (item.id) messagesById.set(item.id, item);
+    if (item.client_message_id && !messagesById.has(item.client_message_id)) {
+      messagesById.set(item.client_message_id, item);
+    }
+  }
   const { matches, count } = filterMessagesByQuery(messages, state.messageSearchQuery);
 
   if (messages.length === 0) {
@@ -286,8 +325,7 @@ export function renderTimeline(
     row.dataset.messageId = msg.id;
 
     const senderChar = msg.role === 'assistant' ? charactersById.get(msg.sender_id) : null;
-    const senderDisplay =
-      msg.role === 'user' ? '指挥官' : msg.sender_name || senderChar?.display_name || conv.title;
+    const senderDisplay = resolveMessageSenderDisplay(msg, charactersById, conv);
 
     if (msg.role === 'assistant') {
       row.appendChild(
@@ -318,14 +356,15 @@ export function renderTimeline(
     const bubble = doc.createElement('div');
     bubble.className = 'bubble';
 
-    if (msg.reply_to_text) {
+    const resolvedQuote = resolveReplyQuote(msg, messagesById, charactersById, conv);
+    if (resolvedQuote) {
       const quote = doc.createElement('div');
       quote.className = 'quote-box';
       const quoteSender = doc.createElement('span');
       quoteSender.className = 'quote-sender';
-      quoteSender.textContent = msg.reply_to_sender || '引用';
+      quoteSender.textContent = resolvedQuote.sender;
       const quoteText = doc.createElement('span');
-      quoteText.textContent = msg.reply_to_text;
+      quoteText.textContent = resolvedQuote.text;
       quote.append(quoteSender, quoteText);
       bubble.appendChild(quote);
     }

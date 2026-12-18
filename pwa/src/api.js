@@ -144,6 +144,7 @@ export function createJuusApiClient({ baseUrl = '', fetchImpl = globalThis.fetch
     },
 
     async fetchBootstrap() {
+      let bootstrapError = null;
       try {
         const data = await requestWithFallback(['/api/v1/bootstrap', '/api/bootstrap']);
         return {
@@ -155,24 +156,33 @@ export function createJuusApiClient({ baseUrl = '', fetchImpl = globalThis.fetch
         };
       } catch (error) {
         if (error.status !== 404) throw error;
+        bootstrapError = error;
       }
 
-      const [characters, conversations, secretary, settings] = await Promise.all([
-        requestWithFallback(['/api/v1/characters', '/api/characters', '/v1/characters']).catch(
-          () => []
-        ),
+      const results = await Promise.allSettled([
+        requestWithFallback(['/api/v1/characters', '/api/characters', '/v1/characters']),
         requestWithFallback([
           '/api/v1/conversations',
           '/api/conversations',
           '/v1/conversations',
-        ]).catch(() => []),
+        ]),
         requestWithFallback([
           '/api/v1/secretary',
           '/api/secretary',
           '/api/settings/secretary',
-        ]).catch(() => null),
-        requestWithFallback(['/api/v1/settings', '/api/settings']).catch(() => ({})),
+        ]),
+        requestWithFallback(['/api/v1/settings', '/api/settings']),
       ]);
+
+      if (!results.some((item) => item.status === 'fulfilled')) {
+        const firstRejected = results.find((item) => item.status === 'rejected');
+        throw firstRejected?.reason || bootstrapError || new Error('Backend API unavailable');
+      }
+
+      const characters = results[0].status === 'fulfilled' ? results[0].value : [];
+      const conversations = results[1].status === 'fulfilled' ? results[1].value : [];
+      const secretary = results[2].status === 'fulfilled' ? results[2].value : null;
+      const settings = results[3].status === 'fulfilled' ? results[3].value : {};
 
       return {
         characters: Array.isArray(characters)

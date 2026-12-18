@@ -1,6 +1,6 @@
 # 啾信 JUUs Companion PWA 前端
 
-> 创建日期：2026-12-18 ｜ 最后更新：2026-12-18 ｜ 版本：v0.5
+> 创建日期：2026-12-18 ｜ 最后更新：2026-12-18 ｜ 版本：v0.5.1
 
 本目录提供 `juus-companion` 的第一版正式 Web/PWA 客户端，采用原生 ES Module + CSS Custom Properties 构建，零构建工具、零第三方图片/音频资源进仓，满足 `tools/check_repository_guard.py` 开源守卫。
 
@@ -33,16 +33,59 @@
 
 SSE 事件约定：完整对齐 Stage 1 服务端（PX-3259），支持 `user_message`、`read`、`typing`（`is_typing`）、`bubble`（`typing_delay_ms` + `message`）、`turn_done` / `done`、`turn_cancelled` 与 `error`。
 
-## 本地运行与回归测试
+## 本地运行与联调
+
+> 说明：仓库根目录 `pyproject.toml` 配置了 `package = false`，因此通过 `python -m juus_server...` 启动时需设置 `PYTHONPATH=server/src`。另外 Stage 1 服务端默认 CORS 仅放行 `5173` / `8000` 端口；若 PWA 托管在默认 `8766` 端口，启动服务端时必须通过 `JUUS_CORS_ORIGINS` 放行 PWA 来源。
+
+### 1. 启动 Stage 1 大脑服务端（8000 端口，放行 PWA 跨域来源）
+
+Bash / macOS / Linux：
 
 ```sh
-# 仅启动 PWA 静态托管与本地头像服务（用于对接独立后端）
-uv run python -m juus_server.pwa_host --host 127.0.0.1 --port 8766
+uv sync --dev
+PYTHONPATH=server/src JUUS_CORS_ORIGINS=http://127.0.0.1:8766,http://localhost:8766 \
+  uv run python -m juus_server
+```
 
+Windows PowerShell：
+
+```powershell
+uv sync --dev
+$env:PYTHONPATH = "server/src"
+$env:JUUS_CORS_ORIGINS = "http://127.0.0.1:8766,http://localhost:8766"
+uv run python -m juus_server
+```
+
+### 2. 启动 PWA 静态托管与本地头像服务（8766 端口）
+
+Bash / macOS / Linux：
+
+```sh
+PYTHONPATH=server/src uv run python -m juus_server.pwa_host --host 127.0.0.1 --port 8766
+```
+
+Windows PowerShell：
+
+```powershell
+$env:PYTHONPATH = "server/src"
+uv run python -m juus_server.pwa_host --host 127.0.0.1 --port 8766
+```
+
+### 3. 浏览器打开并绑定后端地址
+
+1. 浏览器访问 `http://127.0.0.1:8766/`。
+2. 首次打开时因静态托管源不含 `/api/v1/*`，顶部状态栏会显示「离线预览（等待服务端）」。
+3. 点击右上角 `⚙` 打开「港区设置」→「服务端连接」，填入 `http://127.0.0.1:8000` 并点击「保存并重新同步」，顶部状态栏变为「港区通讯已连接」即可开始单聊与小群对话（配置会持久化到 `localStorage`，刷新后自动沿用）。
+4. 若不想额外配 `JUUS_CORS_ORIGINS`，也可改用 `--port 5173` 启动 `pwa_host`（`http://127.0.0.1:5173` 已在服务端默认 CORS 白名单内）。
+
+## 回归测试
+
+```sh
 # 运行前端单元与交互回归测试
 node tests/test_pwa_ui.mjs
 
-# 运行端到端测试（含本地 SQLite 持久化、SSE 流、刷新恢复与仓库守卫）
+# 运行端到端测试（含本地 SQLite 持久化、SSE 流、引用刷新恢复、离线态与仓库守卫；
+# 当 Stage 1 服务端 juus_server.app.create_app 可用时会自动跑真实服务端 + CORS 联调）
 uv run pytest tests/test_pwa_e2e.py -q
 uv run python tools/check_repository_guard.py
 ```

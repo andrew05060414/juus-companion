@@ -464,6 +464,7 @@ export function createJuusPwaApp({
     syncLayoutFromViewport();
     if (dom.apiBaseInput) dom.apiBaseInput.value = api.getBaseUrl();
 
+    let connected = false;
     try {
       const data = await api.fetchBootstrap();
       const incomingChars =
@@ -482,6 +483,7 @@ export function createJuusPwaApp({
       const combined = ensureDirectConversations(data.conversations || [], state.characters);
       state.conversations = sortConversations(combined, state.secretaryCharacterId);
       if (dom.connectionStatus) dom.connectionStatus.textContent = '港区通讯已连接';
+      connected = true;
     } catch {
       state.characters = DEFAULT_CHARACTERS.map(normalizeCharacter);
       state.conversations = sortConversations(
@@ -499,6 +501,7 @@ export function createJuusPwaApp({
     if (initialConv) {
       await selectConversation(initialConv.id, { openPane: state.layoutMode === 'dual' });
     }
+    return connected;
   }
 
   async function sendCurrentMessage(overrideText = null) {
@@ -932,8 +935,10 @@ export function createJuusPwaApp({
       safeStorageSet(storage, STORAGE_KEYS.apiBase, nextUrl);
       resetFailedAvatars();
       if (dom.settingsSyncNote) dom.settingsSyncNote.textContent = '正在重新同步…';
-      await bootstrap();
-      if (dom.settingsSyncNote) dom.settingsSyncNote.textContent = '已同步';
+      const connected = await bootstrap();
+      if (dom.settingsSyncNote) {
+        dom.settingsSyncNote.textContent = connected ? '已同步' : '连接失败（当前为离线预览）';
+      }
     });
 
     dom.btnBackList?.addEventListener('click', () => setMobilePane('list'));
