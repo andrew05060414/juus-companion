@@ -198,6 +198,7 @@ def build_direct_prompt(
     history: Sequence[Mapping[str, str]],
     pending_user_texts: Sequence[str],
     is_secretary: bool = False,
+    status_note: str | None = None,
 ) -> list[dict[str, str]]:
     """Assemble de-taverned short-bubble prompt messages for a 1:1 chat turn."""
     habits = "\n".join(f"- {habit}" for habit in persona.habits)
@@ -228,6 +229,8 @@ def build_direct_prompt(
         messages.append({"role": "assistant", "content": example.assistant})
     for item in history:
         messages.append({"role": item["role"], "content": item["content"]})
+    if status_note and status_note.strip():
+        messages.append({"role": "system", "content": status_note.strip()})
     merged_user = "\n".join(text.strip() for text in pending_user_texts if text.strip())
     messages.append({"role": "user", "content": merged_user})
     messages.append(
