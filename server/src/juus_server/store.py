@@ -594,8 +594,8 @@ class JuusStore:
                 raise ConflictError("cannot remove members from a direct conversation")
             if character_id not in conv["character_ids"]:
                 raise NotFoundError(f"character {character_id} is not in {conversation_id}")
-            if len(conv["character_ids"]) <= 1:
-                raise ConflictError("group conversation must keep at least 1 character")
+            if len(conv["character_ids"]) <= 2:
+                raise ConflictError("group conversation must keep at least 2 characters")
             now = utc_now_iso()
             with self._conn:
                 self._conn.execute(
@@ -719,27 +719,46 @@ class JuusStore:
         conversation_id: str,
         *,
         after_seq: int | None = None,
+        before_seq: int | None = None,
+        latest: bool = False,
         limit: int = 50,
         query: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self.get_conversation(conversation_id) is None:
                 raise NotFoundError(f"unknown conversation: {conversation_id}")
+            if after_seq is not None and (before_seq is not None or latest):
+                raise StoreError("cannot combine after with before/latest")
             bounded_limit = max(1, min(int(limit), 200))
             clauses = ["conversation_id = ?"]
             params: list[Any] = [conversation_id]
             if after_seq is not None:
                 clauses.append("seq > ?")
                 params.append(int(after_seq))
+            if before_seq is not None:
+                clauses.append("seq < ?")
+                params.append(int(before_seq))
             if query and query.strip():
                 clauses.append("content LIKE ?")
                 params.append(f"%{query.strip()}%")
-            sql = f"SELECT * FROM messages WHERE {' AND '.join(clauses)} ORDER BY seq ASC LIMIT ?"
+            reverse_fetch = latest or before_seq is not None
+            order_dir = "DESC" if reverse_fetch else "ASC"
+            sql = (
+                f"SELECT * FROM messages WHERE {' AND '.join(clauses)} "
+                f"ORDER BY seq {order_dir} LIMIT ?"
+            )
             params.append(bounded_limit)
             rows = self._conn.execute(sql, params).fetchall()
+            if reverse_fetch:
+                rows.reverse()
             messages = [self._row_to_message(row) for row in rows]
             next_cursor = str(messages[-1]["seq"]) if messages else None
-            return {"messages": messages, "next_cursor": next_cursor}
+            prev_cursor = str(messages[0]["seq"]) if messages else None
+            return {
+                "messages": messages,
+                "next_cursor": next_cursor,
+                "prev_cursor": prev_cursor,
+            }
 
     def get_recent_messages(
         self,

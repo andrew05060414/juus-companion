@@ -255,10 +255,19 @@ def create_app(
     async def list_messages(
         conversation_id: str,
         after: int | None = Query(default=None, ge=0),
+        before: int | None = Query(default=None, ge=1),
+        latest: bool = Query(default=False),
         limit: int = Query(default=50, ge=1, le=200),
         q: str | None = Query(default=None, max_length=120),
     ) -> dict[str, Any]:
-        return runtime_store.list_messages(conversation_id, after_seq=after, limit=limit, query=q)
+        return runtime_store.list_messages(
+            conversation_id,
+            after_seq=after,
+            before_seq=before,
+            latest=latest,
+            limit=limit,
+            query=q,
+        )
 
     @app.delete("/api/v1/conversations/{conversation_id}/messages")
     async def clear_messages(conversation_id: str) -> dict[str, Any]:
@@ -306,7 +315,7 @@ def create_app(
             # Subscribe BEFORE enqueuing so no event (user_message/read/typing/bubble) is missed.
             queue = engine.events.subscribe(conversation_id)
             try:
-                await engine.enqueue_user_message(
+                user_msg = await engine.enqueue_user_message(
                     conversation_id=conversation_id,
                     content=body.content,
                     reply_to_message_id=body.reply_to_message_id,
@@ -321,23 +330,38 @@ def create_app(
                 engine.events.unsubscribe(queue, conversation_id)
                 raise
 
+            my_msg_id = str(user_msg["id"])
+            stream_timeout = max(30.0, runtime_settings.model_timeout_seconds + 5.0)
+
             async def _turn_stream() -> AsyncIterator[str]:
                 try:
                     while True:
                         try:
-                            item = await asyncio.wait_for(queue.get(), timeout=30.0)
+                            item = await asyncio.wait_for(queue.get(), timeout=stream_timeout)
                         except asyncio.TimeoutError:
                             yield format_sse_event(
                                 "error",
                                 {
                                     "conversation_id": conversation_id,
+                                    "user_message_ids": [my_msg_id],
                                     "code": "TimeoutError",
                                     "message": "turn stream timed out",
                                 },
                             )
                             break
-                        yield format_sse_event(item["event"], item["data"])
-                        if item["event"] in {"turn_done", "turn_cancelled", "error"}:
+                        event_name = item["event"]
+                        data = item["data"]
+                        if event_name == "user_message":
+                            if str(data.get("message", {}).get("id", "")) != my_msg_id:
+                                continue
+                        else:
+                            event_user_ids = data.get("user_message_ids")
+                            # Ignore events belonging strictly to an earlier turn that does not
+                            # cover this request's message (e.g. old turn cancelled by barge-in).
+                            if event_user_ids is not None and my_msg_id not in event_user_ids:
+                                continue
+                        yield format_sse_event(event_name, data)
+                        if event_name in {"turn_done", "turn_cancelled", "error"}:
                             break
                 finally:
                     engine.events.unsubscribe(queue, conversation_id)

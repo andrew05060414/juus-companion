@@ -74,6 +74,12 @@ def test_store_group_crud_and_validation() -> None:
         store.remove_group_member(group["id"], "ulrich")
         assert "ulrich" not in store.get_conversation(group["id"])["character_ids"]
 
+        # Removing down to 2 characters succeeds, but shrinking below 2 is rejected.
+        store.remove_group_member(group["id"], "kearsarge")
+        assert len(store.get_conversation(group["id"])["character_ids"]) == 2
+        with pytest.raises(ConflictError, match="at least 2 characters"):
+            store.remove_group_member(group["id"], "belfast")
+
         with pytest.raises(ConflictError):
             store.add_group_member("dm:belfast", "enterprise")
 

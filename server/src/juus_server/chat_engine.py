@@ -194,6 +194,7 @@ class _ConversationRuntime:
     generation_task: asyncio.Task[None] | None = None
     generation_seq: int = 0
     active_turn_id: str | None = None
+    active_user_message_ids: list[str] = field(default_factory=list)
     idle_event: asyncio.Event = field(default_factory=_make_set_event)
     last_outcome: TurnOutcome | None = None
 
@@ -281,16 +282,19 @@ class ChatEngine:
         # messages can be merged into one fresh reply after the silence window.
         if runtime.generation_task is not None and not runtime.generation_task.done():
             cancelled_turn = runtime.active_turn_id
+            cancelled_user_ids = list(runtime.active_user_message_ids)
             runtime.generation_seq += 1
             runtime.generation_task.cancel()
             runtime.generation_task = None
             runtime.active_turn_id = None
+            runtime.active_user_message_ids.clear()
             self.events.publish(
                 "typing",
                 {
                     "conversation_id": conversation_id,
                     "is_typing": False,
                     "turn_id": cancelled_turn,
+                    "user_message_ids": cancelled_user_ids,
                 },
             )
             self.events.publish(
@@ -298,6 +302,7 @@ class ChatEngine:
                 {
                     "conversation_id": conversation_id,
                     "turn_id": cancelled_turn,
+                    "user_message_ids": cancelled_user_ids,
                     "reason": "user_barge_in",
                 },
             )
@@ -376,6 +381,7 @@ class ChatEngine:
             return
 
         batch_ids = [msg["id"] for msg in batch]
+        runtime.active_user_message_ids = list(batch_ids)
         batch_texts = [msg["content"] for msg in batch]
         first_seq = int(batch[0]["seq"])
         emitted_messages: list[dict[str, Any]] = []
@@ -396,6 +402,7 @@ class ChatEngine:
                 {
                     "conversation_id": conversation_id,
                     "turn_id": turn_id,
+                    "user_message_ids": batch_ids,
                     "message_ids": marked_ids or batch_ids,
                 },
             )
@@ -436,6 +443,7 @@ class ChatEngine:
                     {
                         "conversation_id": conversation_id,
                         "turn_id": turn_id,
+                        "user_message_ids": batch_ids,
                         "character_id": speaker.id,
                         "display_name": speaker.display_name,
                         "is_typing": True,
@@ -491,6 +499,7 @@ class ChatEngine:
                         {
                             "conversation_id": conversation_id,
                             "turn_id": turn_id,
+                            "user_message_ids": batch_ids,
                             "character_id": speaker.id,
                             "display_name": speaker.display_name,
                             "is_typing": False,
@@ -537,6 +546,7 @@ class ChatEngine:
                         {
                             "conversation_id": conversation_id,
                             "turn_id": turn_id,
+                            "user_message_ids": batch_ids,
                             "character_id": speaker.id,
                             "display_name": speaker.display_name,
                             "bubble_index": bubble_idx,
@@ -551,6 +561,7 @@ class ChatEngine:
                     {
                         "conversation_id": conversation_id,
                         "turn_id": turn_id,
+                        "user_message_ids": batch_ids,
                         "character_id": speaker.id,
                         "display_name": speaker.display_name,
                         "is_typing": False,
@@ -584,6 +595,7 @@ class ChatEngine:
                 {
                     "conversation_id": conversation_id,
                     "turn_id": turn_id,
+                    "user_message_ids": batch_ids,
                     "status": status,
                     "message_count": len(emitted_messages),
                 },
@@ -610,6 +622,7 @@ class ChatEngine:
                     {
                         "conversation_id": conversation_id,
                         "turn_id": turn_id,
+                        "user_message_ids": batch_ids,
                         "character_id": current_speaker_id,
                         "is_typing": False,
                     },
@@ -626,6 +639,7 @@ class ChatEngine:
                 {
                     "conversation_id": conversation_id,
                     "turn_id": turn_id,
+                    "user_message_ids": batch_ids,
                     "code": type(exc).__name__,
                     "message": error_text,
                 },
@@ -634,6 +648,7 @@ class ChatEngine:
             if runtime.generation_seq == my_seq:
                 runtime.generation_task = None
                 runtime.active_turn_id = None
+                runtime.active_user_message_ids.clear()
                 if runtime.debounce_task is None and not runtime.pending_messages:
                     runtime.idle_event.set()
 
@@ -667,9 +682,19 @@ class ChatEngine:
         runtime = self._runtimes.get(conversation_id)
         if runtime is None:
             return
+        cancelled_turn = runtime.active_turn_id
+        cancelled_user_ids = list(
+            dict.fromkeys(
+                [
+                    *runtime.active_user_message_ids,
+                    *(msg["id"] for msg in runtime.pending_messages),
+                ]
+            )
+        )
         runtime.generation_seq += 1
         runtime.pending_messages.clear()
         runtime.pending_mentions.clear()
+        runtime.active_user_message_ids.clear()
         tasks: list[asyncio.Task[Any]] = []
         if runtime.debounce_task is not None and not runtime.debounce_task.done():
             runtime.debounce_task.cancel()
@@ -680,6 +705,16 @@ class ChatEngine:
             tasks.append(runtime.generation_task)
             runtime.generation_task = None
         runtime.active_turn_id = None
+        if cancelled_user_ids:
+            self.events.publish(
+                "turn_cancelled",
+                {
+                    "conversation_id": conversation_id,
+                    "turn_id": cancelled_turn,
+                    "user_message_ids": cancelled_user_ids,
+                    "reason": "conversation_cleared",
+                },
+            )
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         runtime.idle_event.set()

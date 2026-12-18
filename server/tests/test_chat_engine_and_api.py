@@ -308,6 +308,101 @@ def test_barge_in_cancels_inflight_generation_and_merges_messages(tmp_path: Path
     asyncio.run(scenario())
 
 
+def test_inline_sse_barge_in_streams_merged_reply_to_second_stream(tmp_path: Path) -> None:
+    started = asyncio.Event()
+    gate = asyncio.Event()
+    gateway = RecordingFakeGateway(
+        responses={"ulrich": "<bubble>行，那就吃面。</bubble>"},
+        first_call_started=started,
+        first_call_gate=gate,
+    )
+    app = create_app(settings=_test_settings(tmp_path, debounce_ms=30), gateway=gateway)
+
+    async def scenario() -> None:
+        async with asgi_client(app) as client:
+            stream1_task = asyncio.create_task(
+                client.post(
+                    "/api/v1/conversations/dm:ulrich/messages?stream=true",
+                    json={"content": "晚饭吃什么好"},
+                )
+            )
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+
+            stream2_task = asyncio.create_task(
+                client.post(
+                    "/api/v1/conversations/dm:ulrich/messages?stream=true",
+                    json={"content": "算了我想吃面条"},
+                )
+            )
+
+            resp1, resp2 = await asyncio.wait_for(
+                asyncio.gather(stream1_task, stream2_task), timeout=5.0
+            )
+            assert resp1.status_code == 200
+            assert resp2.status_code == 200
+
+            frames1 = _parse_sse_frames(resp1.text)
+            frames2 = _parse_sse_frames(resp2.text)
+
+            names1 = [name for name, _ in frames1]
+            names2 = [name for name, _ in frames2]
+            assert "turn_cancelled" in names1
+            assert "turn_cancelled" not in names2
+            assert "bubble" in names2
+            assert names2[-1] == "turn_done"
+
+            bubbles2 = [data["message"]["content"] for name, data in frames2 if name == "bubble"]
+            assert bubbles2 == ["行，那就吃面。"]
+            assert gateway.cancelled_calls == 1
+            assert gateway.calls[1]["messages"][-2]["content"] == "晚饭吃什么好\n算了我想吃面条"
+
+            history = (await client.get("/api/v1/conversations/dm:ulrich/messages")).json()[
+                "messages"
+            ]
+            assert [m["content"] for m in history if m["role"] == "assistant"] == ["行，那就吃面。"]
+
+    asyncio.run(scenario())
+
+
+def test_messages_latest_and_before_cursor_pagination(tmp_path: Path) -> None:
+    app = create_app(
+        settings=_test_settings(tmp_path, debounce_ms=0), gateway=RecordingFakeGateway()
+    )
+
+    async def scenario() -> None:
+        async with asgi_client(app) as client:
+            for idx in range(6):
+                app.state.store.append_message(
+                    conversation_id="dm:belfast",
+                    sender_type="user",
+                    sender_id="commander",
+                    role="user",
+                    turn_id=f"u:{idx}",
+                    content=f"第{idx}条",
+                )
+
+            latest_page = (
+                await client.get("/api/v1/conversations/dm:belfast/messages?latest=true&limit=2")
+            ).json()
+            assert [m["content"] for m in latest_page["messages"]] == ["第4条", "第5条"]
+            assert latest_page["prev_cursor"] is not None
+            assert latest_page["next_cursor"] is not None
+
+            older_page = (
+                await client.get(
+                    f"/api/v1/conversations/dm:belfast/messages?before={latest_page['prev_cursor']}&limit=2"
+                )
+            ).json()
+            assert [m["content"] for m in older_page["messages"]] == ["第2条", "第3条"]
+
+            conflict = await client.get(
+                "/api/v1/conversations/dm:belfast/messages?after=1&latest=true"
+            )
+            assert conflict.status_code == 400
+
+    asyncio.run(scenario())
+
+
 def test_persistent_conversation_sse_delivers_live_events(tmp_path: Path) -> None:
     gateway = RecordingFakeGateway(
         responses={"enterprise": "<bubble>我在。</bubble><bubble>慢慢说。</bubble>"}

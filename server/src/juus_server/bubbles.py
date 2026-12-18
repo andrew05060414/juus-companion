@@ -14,8 +14,8 @@ _MEDIA = re.compile(r"\[(语音|表情)[ \t]*[:：][ \t]*([^\]\r\n]*)\]")
 _MEDIA_START = re.compile(r"\[(?:语音|表情)\s*[:：]")
 
 _FENCED_CODE_RE = re.compile(r"```[A-Za-z0-9_+-]*\r?\n[\s\S]*?```")
-_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
-_RAW_URL_RE = re.compile(r"https?://[^\s<>()]+")
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)（）]+)\)")
+_RAW_URL_RE = re.compile(r"https?://[^\s<>()（）\[\]【】「」『』《》\"'“”‘’，。！？；：、]+")
 _SLASH_SPLIT_RE = re.compile(r"(?:^|\s)//(?:\s|$)|\s*//\s*")
 _PLACEHOLDER_TOKEN_RE = re.compile(r"\x00(?:CODE|URL)\d+\x00")
 _SKIP_RE = re.compile(r"^\s*\[?\s*skip\s*\]?\s*[.。!！]*\s*$", re.IGNORECASE)
@@ -331,6 +331,36 @@ def _restore_placeholders(text: str, placeholders: Mapping[str, str]) -> str:
     return _PLACEHOLDER_TOKEN_RE.sub(lambda m: placeholders.get(m.group(0), m.group(0)), text)
 
 
+def _without_actions_preserving_placeholders(text: str) -> str:
+    """Strip parenthetical stage actions while preserving spans containing URL/code placeholders."""
+    kept: list[str] = []
+    span: list[str] = []
+    depth = 0
+    for char in text:
+        if char in "（(":
+            depth += 1
+            span.append(char)
+        elif char in "）)":
+            if depth > 0:
+                span.append(char)
+                depth -= 1
+                if depth == 0:
+                    segment = "".join(span)
+                    if "\x00URL" in segment or "\x00CODE" in segment:
+                        kept.append(segment)
+                    span.clear()
+            # Drop stray unmatched closing parentheses.
+        elif depth > 0:
+            span.append(char)
+        else:
+            kept.append(char)
+    if span:
+        tail = "".join(span)
+        if "\x00URL" in tail or "\x00CODE" in tail:
+            kept.append(tail)
+    return "".join(kept)
+
+
 def _strip_de_ai_noise(text: str, *, strip_actions: bool) -> str:
     cleaned = _TEMPLATE_USER_MACRO_RE.sub("指挥官", text)
     cleaned = _TEMPLATE_OTHER_MACRO_RE.sub("", cleaned)
@@ -346,7 +376,7 @@ def _strip_de_ai_noise(text: str, *, strip_actions: bool) -> str:
     if strip_actions:
         cleaned = _ASTERISK_ACTION_RE.sub("", cleaned)
         cleaned = _MULTILINE_ASTERISK_ACTION_RE.sub("", cleaned)
-        cleaned = _without_actions(cleaned)
+        cleaned = _without_actions_preserving_placeholders(cleaned)
     cleaned = BUBBLE_EDGE_RE.sub("", cleaned)
     cleaned = _AI_LEADING_FILLER_RE.sub("", cleaned)
     cleaned = _AI_TRAILING_FILLER_RE.sub("", cleaned)

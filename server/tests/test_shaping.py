@@ -53,6 +53,17 @@ def test_shape_reply_preserves_urls_and_fenced_code_blocks() -> None:
     assert any("```python\n# keep // comment\nprint(1 + 2)\n```" == item for item in texts)
 
 
+def test_shape_reply_preserves_urls_inside_fullwidth_and_ascii_parentheses() -> None:
+    fullwidth = shape_reply("看这个（https://example.com/a）挺好")
+    assert [b.text for b in fullwidth.bubbles] == ["看这个（https://example.com/a）挺好"]
+
+    ascii_paren = shape_reply("看这个(https://example.com/a)挺好")
+    assert [b.text for b in ascii_paren.bubbles] == ["看这个(https://example.com/a)挺好"]
+
+    mixed = shape_reply("（微笑）看这个（https://example.com/a）挺好（点头）")
+    assert [b.text for b in mixed.bubbles] == ["看这个（https://example.com/a）挺好"]
+
+
 def test_shape_reply_preserves_arithmetic_asterisks_and_caps_bubble_count() -> None:
     arith = shape_reply("<bubble>3*5=15</bubble><bubble>2*4=8</bubble>")
     assert [b.text for b in arith.bubbles] == ["3*5=15", "2*4=8"]
