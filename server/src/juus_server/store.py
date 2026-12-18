@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -11,9 +12,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .director import DEFAULT_RELATIONSHIPS, CharacterRelationship, canonical_pair_key
 from .personas import INITIAL_PERSONAS, CharacterPersona
 
 DEFAULT_USER_ID = "commander"
+VALID_PROACTIVE_REASONS: tuple[str, ...] = (
+    "idle_game_event",
+    "weather_change",
+    "light_greeting",
+    "juus_moment",
+)
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 DEFAULT_SETTINGS: dict[str, Any] = {
     "debounce_ms": 1200,
     "typing_ms_per_char": 35.0,
@@ -165,6 +174,65 @@ class JuusStore:
                 value_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS character_relationships (
+                pair_key TEXT PRIMARY KEY,
+                char_a TEXT NOT NULL REFERENCES characters(id),
+                char_b TEXT NOT NULL REFERENCES characters(id),
+                warmth REAL NOT NULL DEFAULT 0.5,
+                banter REAL NOT NULL DEFAULT 0.3,
+                shared_memes_json TEXT NOT NULL DEFAULT '[]',
+                interaction_count INTEGER NOT NULL DEFAULT 0,
+                last_interaction_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS proactive_configs (
+                character_id TEXT PRIMARY KEY REFERENCES characters(id),
+                enabled INTEGER NOT NULL DEFAULT 1,
+                daily_limit INTEGER NOT NULL DEFAULT 3,
+                base_cooldown_minutes INTEGER NOT NULL DEFAULT 120,
+                dnd_start TEXT NOT NULL DEFAULT '23:00',
+                dnd_end TEXT NOT NULL DEFAULT '08:00',
+                allowed_reasons_json TEXT NOT NULL DEFAULT '["idle_game_event","weather_change","light_greeting","juus_moment"]',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS proactive_states (
+                character_id TEXT PRIMARY KEY REFERENCES characters(id),
+                consecutive_unanswered INTEGER NOT NULL DEFAULT 0,
+                daily_date TEXT NOT NULL DEFAULT '',
+                daily_sent_count INTEGER NOT NULL DEFAULT 0,
+                last_proactive_at TEXT,
+                last_user_reply_at TEXT,
+                silenced_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS delivery_ledger (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                id TEXT NOT NULL UNIQUE,
+                device_id TEXT NOT NULL DEFAULT 'default',
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                character_id TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT 'chat',
+                channel TEXT NOT NULL DEFAULT 'ntfy',
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'pushed', 'failed', 'acked')),
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                last_attempt_at TEXT,
+                last_error TEXT,
+                acked_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (device_id, message_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_delivery_ledger_device_seq
+                ON delivery_ledger (device_id, seq);
+            CREATE INDEX IF NOT EXISTS idx_delivery_ledger_device_status
+                ON delivery_ledger (device_id, status, seq);
             """
         )
         self._conn.commit()
@@ -268,6 +336,49 @@ class JuusStore:
                     """,
                     (key, json.dumps(value, ensure_ascii=False), now),
                 )
+
+            persona_ids = {persona.id for persona in self._personas}
+            default_reasons_json = json.dumps(list(VALID_PROACTIVE_REASONS), ensure_ascii=False)
+            for persona in self._personas:
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO proactive_configs (
+                        character_id, enabled, daily_limit, base_cooldown_minutes,
+                        dnd_start, dnd_end, allowed_reasons_json, updated_at
+                    ) VALUES (?, 1, 3, 120, '23:00', '08:00', ?, ?)
+                    """,
+                    (persona.id, default_reasons_json, now),
+                )
+                self._conn.execute(
+                    """
+                    INSERT OR IGNORE INTO proactive_states (
+                        character_id, consecutive_unanswered, daily_date, daily_sent_count,
+                        last_proactive_at, last_user_reply_at, silenced_at, updated_at
+                    ) VALUES (?, 0, '', 0, NULL, NULL, NULL, ?)
+                    """,
+                    (persona.id, now),
+                )
+
+            for rel in DEFAULT_RELATIONSHIPS:
+                if rel.char_a in persona_ids and rel.char_b in persona_ids:
+                    char_a, char_b = sorted((rel.char_a, rel.char_b))
+                    self._conn.execute(
+                        """
+                        INSERT OR IGNORE INTO character_relationships (
+                            pair_key, char_a, char_b, warmth, banter, shared_memes_json,
+                            interaction_count, last_interaction_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?)
+                        """,
+                        (
+                            canonical_pair_key(char_a, char_b),
+                            char_a,
+                            char_b,
+                            rel.warmth,
+                            rel.banter,
+                            json.dumps(list(rel.shared_memes), ensure_ascii=False),
+                            now,
+                        ),
+                    )
 
     # ------------------------------------------------------------------
     # Characters
@@ -867,4 +978,631 @@ class JuusStore:
                 "conversation": conv,
                 "messages": [self._row_to_message(row) for row in rows],
                 "exported_at": utc_now_iso(),
+            }
+
+    # ------------------------------------------------------------------
+    # Lightweight Inter-Character Relationships
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_relationship(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "pair_key": row["pair_key"],
+            "char_a": row["char_a"],
+            "char_b": row["char_b"],
+            "warmth": float(row["warmth"]),
+            "banter": float(row["banter"]),
+            "shared_memes": json.loads(row["shared_memes_json"]),
+            "interaction_count": int(row["interaction_count"]),
+            "last_interaction_at": row["last_interaction_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_relationships(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM character_relationships ORDER BY pair_key ASC"
+            ).fetchall()
+            return [self._row_to_relationship(row) for row in rows]
+
+    def get_relationship_map(self) -> dict[str, CharacterRelationship]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM character_relationships").fetchall()
+            result: dict[str, CharacterRelationship] = {}
+            for row in rows:
+                rel = CharacterRelationship(
+                    char_a=row["char_a"],
+                    char_b=row["char_b"],
+                    warmth=float(row["warmth"]),
+                    banter=float(row["banter"]),
+                    shared_memes=tuple(json.loads(row["shared_memes_json"])),
+                    interaction_count=int(row["interaction_count"]),
+                )
+                result[row["pair_key"]] = rel
+            return result
+
+    def get_relationship(self, char_a: str, char_b: str) -> dict[str, Any] | None:
+        if char_a == char_b:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM character_relationships WHERE pair_key = ?",
+                (canonical_pair_key(char_a, char_b),),
+            ).fetchone()
+            return None if row is None else self._row_to_relationship(row)
+
+    def upsert_relationship(
+        self,
+        char_a: str,
+        char_b: str,
+        *,
+        warmth: float | None = None,
+        banter: float | None = None,
+        shared_memes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        clean_a = char_a.strip()
+        clean_b = char_b.strip()
+        if not clean_a or not clean_b or clean_a == clean_b:
+            raise StoreError("relationship requires two distinct characters")
+        first, second = sorted((clean_a, clean_b))
+        pair_key = canonical_pair_key(first, second)
+
+        with self._lock:
+            for cid in (first, second):
+                if self.get_character(cid) is None:
+                    raise NotFoundError(f"unknown character: {cid}")
+            existing = self.get_relationship(first, second)
+            next_warmth = (
+                (existing["warmth"] if existing is not None else 0.5)
+                if warmth is None
+                else float(warmth)
+            )
+            next_banter = (
+                (existing["banter"] if existing is not None else 0.3)
+                if banter is None
+                else float(banter)
+            )
+            if not 0.0 <= next_warmth <= 1.0 or not 0.0 <= next_banter <= 1.0:
+                raise StoreError("warmth and banter must be between 0.0 and 1.0")
+            if shared_memes is None:
+                next_memes = list(existing["shared_memes"]) if existing is not None else []
+            else:
+                next_memes = [str(m).strip() for m in shared_memes if str(m).strip()][:8]
+            now = utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO character_relationships (
+                        pair_key, char_a, char_b, warmth, banter, shared_memes_json,
+                        interaction_count, last_interaction_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?)
+                    ON CONFLICT(pair_key) DO UPDATE SET
+                        warmth = excluded.warmth,
+                        banter = excluded.banter,
+                        shared_memes_json = excluded.shared_memes_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        pair_key,
+                        first,
+                        second,
+                        round(next_warmth, 4),
+                        round(next_banter, 4),
+                        json.dumps(next_memes, ensure_ascii=False),
+                        now,
+                    ),
+                )
+            updated = self.get_relationship(first, second)
+            assert updated is not None
+            return updated
+
+    def record_character_interaction(
+        self, char_a: str, char_b: str, *, interacted_at: str | None = None
+    ) -> dict[str, Any] | None:
+        clean_a = char_a.strip()
+        clean_b = char_b.strip()
+        if not clean_a or not clean_b or clean_a == clean_b:
+            return None
+        first, second = sorted((clean_a, clean_b))
+        pair_key = canonical_pair_key(first, second)
+        now = interacted_at or utc_now_iso()
+        with self._lock:
+            if self.get_character(first) is None or self.get_character(second) is None:
+                return None
+            existing = self.get_relationship(first, second)
+            warmth = min(1.0, round((existing["warmth"] if existing else 0.5) + 0.01, 4))
+            banter = existing["banter"] if existing else 0.3
+            memes_json = json.dumps(
+                existing["shared_memes"] if existing else [], ensure_ascii=False
+            )
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO character_relationships (
+                        pair_key, char_a, char_b, warmth, banter, shared_memes_json,
+                        interaction_count, last_interaction_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    ON CONFLICT(pair_key) DO UPDATE SET
+                        warmth = excluded.warmth,
+                        interaction_count = character_relationships.interaction_count + 1,
+                        last_interaction_at = excluded.last_interaction_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (pair_key, first, second, warmth, banter, memes_json, now, now),
+                )
+            return self.get_relationship(first, second)
+
+    # ------------------------------------------------------------------
+    # Proactive Bubbling Configs & Backoff States
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_proactive_config(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "character_id": row["character_id"],
+            "enabled": bool(row["enabled"]),
+            "daily_limit": int(row["daily_limit"]),
+            "base_cooldown_minutes": int(row["base_cooldown_minutes"]),
+            "dnd_start": row["dnd_start"],
+            "dnd_end": row["dnd_end"],
+            "allowed_reasons": json.loads(row["allowed_reasons_json"]),
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _row_to_proactive_state(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "character_id": row["character_id"],
+            "consecutive_unanswered": int(row["consecutive_unanswered"]),
+            "daily_date": row["daily_date"],
+            "daily_sent_count": int(row["daily_sent_count"]),
+            "last_proactive_at": row["last_proactive_at"],
+            "last_user_reply_at": row["last_user_reply_at"],
+            "silenced_at": row["silenced_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_proactive_configs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT pc.*
+                FROM proactive_configs pc
+                JOIN characters c ON c.id = pc.character_id
+                ORDER BY c.sort_order ASC, c.id ASC
+                """
+            ).fetchall()
+            return [self._row_to_proactive_config(row) for row in rows]
+
+    def get_proactive_config(self, character_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM proactive_configs WHERE character_id = ?",
+                (character_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"unknown character: {character_id}")
+            return self._row_to_proactive_config(row)
+
+    def update_proactive_config(
+        self, character_id: str, patch: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        with self._lock:
+            current = self.get_proactive_config(character_id)
+            enabled = current["enabled"]
+            daily_limit = current["daily_limit"]
+            base_cooldown_minutes = current["base_cooldown_minutes"]
+            dnd_start = current["dnd_start"]
+            dnd_end = current["dnd_end"]
+            allowed_reasons = list(current["allowed_reasons"])
+
+            if "enabled" in patch and patch["enabled"] is not None:
+                if not isinstance(patch["enabled"], bool):
+                    raise StoreError("enabled must be a boolean")
+                enabled = patch["enabled"]
+            if "daily_limit" in patch and patch["daily_limit"] is not None:
+                val = patch["daily_limit"]
+                if not isinstance(val, int) or isinstance(val, bool) or not 0 <= val <= 20:
+                    raise StoreError("daily_limit must be an integer between 0 and 20")
+                daily_limit = val
+            if "base_cooldown_minutes" in patch and patch["base_cooldown_minutes"] is not None:
+                val = patch["base_cooldown_minutes"]
+                if not isinstance(val, int) or isinstance(val, bool) or not 1 <= val <= 1440:
+                    raise StoreError("base_cooldown_minutes must be an integer between 1 and 1440")
+                base_cooldown_minutes = val
+            if "dnd_start" in patch and patch["dnd_start"] is not None:
+                val = str(patch["dnd_start"]).strip()
+                if not _HHMM_RE.match(val):
+                    raise StoreError("dnd_start must use HH:MM 24-hour format")
+                dnd_start = val
+            if "dnd_end" in patch and patch["dnd_end"] is not None:
+                val = str(patch["dnd_end"]).strip()
+                if not _HHMM_RE.match(val):
+                    raise StoreError("dnd_end must use HH:MM 24-hour format")
+                dnd_end = val
+            if "allowed_reasons" in patch and patch["allowed_reasons"] is not None:
+                raw_reasons = patch["allowed_reasons"]
+                if not isinstance(raw_reasons, Sequence) or isinstance(raw_reasons, (str, bytes)):
+                    raise StoreError("allowed_reasons must be a list of valid proactive reasons")
+                cleaned: list[str] = []
+                for item in raw_reasons:
+                    reason = str(item).strip()
+                    if reason not in VALID_PROACTIVE_REASONS:
+                        raise StoreError(f"unsupported proactive reason: {reason}")
+                    if reason not in cleaned:
+                        cleaned.append(reason)
+                allowed_reasons = cleaned
+
+            now = utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE proactive_configs
+                    SET enabled = ?, daily_limit = ?, base_cooldown_minutes = ?,
+                        dnd_start = ?, dnd_end = ?, allowed_reasons_json = ?, updated_at = ?
+                    WHERE character_id = ?
+                    """,
+                    (
+                        1 if enabled else 0,
+                        daily_limit,
+                        base_cooldown_minutes,
+                        dnd_start,
+                        dnd_end,
+                        json.dumps(allowed_reasons, ensure_ascii=False),
+                        now,
+                        character_id,
+                    ),
+                )
+            return self.get_proactive_config(character_id)
+
+    def get_proactive_state(self, character_id: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM proactive_states WHERE character_id = ?",
+                (character_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"unknown character: {character_id}")
+            return self._row_to_proactive_state(row)
+
+    def record_proactive_sent(
+        self,
+        character_id: str,
+        *,
+        local_date: str,
+        sent_at: str | None = None,
+        silence_threshold: int = 4,
+    ) -> dict[str, Any]:
+        with self._lock:
+            current = self.get_proactive_state(character_id)
+            timestamp = sent_at or utc_now_iso()
+            next_unanswered = int(current["consecutive_unanswered"]) + 1
+            next_daily_count = (
+                int(current["daily_sent_count"]) + 1 if current["daily_date"] == local_date else 1
+            )
+            silenced_at = timestamp if next_unanswered >= silence_threshold else None
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE proactive_states
+                    SET consecutive_unanswered = ?,
+                        daily_date = ?,
+                        daily_sent_count = ?,
+                        last_proactive_at = ?,
+                        silenced_at = COALESCE(silenced_at, ?),
+                        updated_at = ?
+                    WHERE character_id = ?
+                    """,
+                    (
+                        next_unanswered,
+                        local_date,
+                        next_daily_count,
+                        timestamp,
+                        silenced_at,
+                        timestamp,
+                        character_id,
+                    ),
+                )
+            return self.get_proactive_state(character_id)
+
+    def record_user_reply_for_proactive(
+        self, character_ids: Sequence[str], *, replied_at: str | None = None
+    ) -> None:
+        clean_ids = [cid.strip() for cid in character_ids if cid and cid.strip()]
+        if not clean_ids:
+            return
+        timestamp = replied_at or utc_now_iso()
+        with self._lock:
+            with self._conn:
+                for cid in dict.fromkeys(clean_ids):
+                    self._conn.execute(
+                        """
+                        UPDATE proactive_states
+                        SET consecutive_unanswered = 0,
+                            last_user_reply_at = ?,
+                            silenced_at = NULL,
+                            updated_at = ?
+                        WHERE character_id = ?
+                        """,
+                        (timestamp, timestamp, cid),
+                    )
+
+    # ------------------------------------------------------------------
+    # Server-side Delivery Confirmation Ledger (Offline Catch-up + ntfy)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_delivery(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "seq": int(row["seq"]),
+            "device_id": row["device_id"],
+            "conversation_id": row["conversation_id"],
+            "message_id": row["message_id"],
+            "character_id": row["character_id"],
+            "reason": row["reason"],
+            "channel": row["channel"],
+            "status": row["status"],
+            "attempt_count": int(row["attempt_count"]),
+            "last_attempt_at": row["last_attempt_at"],
+            "last_error": row["last_error"],
+            "acked_at": row["acked_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def enqueue_delivery(
+        self,
+        *,
+        device_id: str = "default",
+        conversation_id: str,
+        message_id: str,
+        character_id: str,
+        reason: str = "chat",
+        channel: str = "ntfy",
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        clean_device = device_id.strip() or "default"
+        now = created_at or utc_now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM delivery_ledger WHERE device_id = ? AND message_id = ?",
+                (clean_device, message_id),
+            ).fetchone()
+            if existing is not None:
+                return self._row_to_delivery(existing)
+
+            if self.get_conversation(conversation_id) is None:
+                raise NotFoundError(f"unknown conversation: {conversation_id}")
+            if self.get_message(message_id) is None:
+                raise NotFoundError(f"unknown message: {message_id}")
+
+            delivery_id = f"dlv:{uuid.uuid4().hex[:16]}"
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO delivery_ledger (
+                        id, device_id, conversation_id, message_id, character_id,
+                        reason, channel, status, attempt_count, last_attempt_at,
+                        last_error, acked_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, ?, ?)
+                    """,
+                    (
+                        delivery_id,
+                        clean_device,
+                        conversation_id,
+                        message_id,
+                        character_id,
+                        reason,
+                        channel,
+                        now,
+                        now,
+                    ),
+                )
+            row = self._conn.execute(
+                "SELECT * FROM delivery_ledger WHERE id = ?", (delivery_id,)
+            ).fetchone()
+            assert row is not None
+            return self._row_to_delivery(row)
+
+    def get_delivery(self, delivery_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM delivery_ledger WHERE id = ?", (delivery_id,)
+            ).fetchone()
+            return None if row is None else self._row_to_delivery(row)
+
+    def record_delivery_attempt(
+        self,
+        delivery_id: str,
+        *,
+        succeeded: bool,
+        error: str | None = None,
+        attempted_at: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            existing = self.get_delivery(delivery_id)
+            if existing is None:
+                raise NotFoundError(f"unknown delivery: {delivery_id}")
+            if existing["status"] == "acked":
+                return existing
+            now = attempted_at or utc_now_iso()
+            next_status = "pushed" if succeeded else "failed"
+            sanitized_error = None if succeeded else (error or "push failed")[:300]
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE delivery_ledger
+                    SET status = ?,
+                        attempt_count = attempt_count + 1,
+                        last_attempt_at = ?,
+                        last_error = ?,
+                        updated_at = ?
+                    WHERE id = ? AND status != 'acked'
+                    """,
+                    (next_status, now, sanitized_error, now, delivery_id),
+                )
+            updated = self.get_delivery(delivery_id)
+            assert updated is not None
+            return updated
+
+    def list_retryable_deliveries(
+        self,
+        *,
+        device_id: str | None = None,
+        max_attempts: int = 5,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            clauses = ["status IN ('pending', 'failed')", "attempt_count < ?"]
+            params: list[Any] = [max(1, int(max_attempts))]
+            if device_id:
+                clauses.append("device_id = ?")
+                params.append(device_id.strip())
+            params.append(max(1, min(int(limit), 200)))
+            rows = self._conn.execute(
+                f"SELECT * FROM delivery_ledger WHERE {' AND '.join(clauses)} ORDER BY seq ASC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._row_to_delivery(row) for row in rows]
+
+    def sync_deliveries(
+        self,
+        *,
+        device_id: str = "default",
+        after_seq: int | None = None,
+        limit: int = 50,
+        include_acked: bool = False,
+    ) -> dict[str, Any]:
+        """Cursor-based catch-up for offline clients without auto-acknowledging items."""
+        clean_device = device_id.strip() or "default"
+        bounded_limit = max(1, min(int(limit), 200))
+        with self._lock:
+            clauses = ["d.device_id = ?"]
+            params: list[Any] = [clean_device]
+            if not include_acked:
+                clauses.append("d.status != 'acked'")
+            if after_seq is not None:
+                clauses.append("d.seq > ?")
+                params.append(int(after_seq))
+            params.append(bounded_limit)
+            rows = self._conn.execute(
+                f"""
+                SELECT d.*
+                FROM delivery_ledger d
+                WHERE {" AND ".join(clauses)}
+                ORDER BY d.seq ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                delivery = self._row_to_delivery(row)
+                msg = self.get_message(delivery["message_id"])
+                items.append({"delivery": delivery, "message": msg})
+
+            pending_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM delivery_ledger
+                WHERE device_id = ? AND status != 'acked'
+                """,
+                (clean_device,),
+            ).fetchone()
+            pending_count = int(pending_row["cnt"]) if pending_row else 0
+            next_cursor = (
+                str(items[-1]["delivery"]["seq"])
+                if items
+                else (str(after_seq) if after_seq is not None else None)
+            )
+            return {
+                "device_id": clean_device,
+                "items": items,
+                "next_cursor": next_cursor,
+                "pending_count": pending_count,
+            }
+
+    def ack_delivery(
+        self,
+        delivery_id: str,
+        *,
+        device_id: str | None = None,
+        acked_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently acknowledge a delivery, preserving its original acked_at timestamp."""
+        with self._lock:
+            existing = self.get_delivery(delivery_id)
+            if existing is None:
+                raise NotFoundError(f"unknown delivery: {delivery_id}")
+            if device_id and existing["device_id"] != device_id.strip():
+                raise NotFoundError(f"unknown delivery for device: {delivery_id}")
+            if existing["status"] == "acked":
+                return existing
+            now = acked_at or utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE delivery_ledger
+                    SET status = 'acked',
+                        acked_at = COALESCE(acked_at, ?),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, now, delivery_id),
+                )
+            updated = self.get_delivery(delivery_id)
+            assert updated is not None
+            return updated
+
+    def ack_deliveries_batch(
+        self,
+        *,
+        device_id: str = "default",
+        delivery_ids: Sequence[str] | None = None,
+        up_to_seq: int | None = None,
+        acked_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently acknowledge multiple deliveries by IDs or ledger cursor ceiling."""
+        clean_device = device_id.strip() or "default"
+        if not delivery_ids and up_to_seq is None:
+            raise StoreError("provide delivery_ids or up_to_seq to acknowledge deliveries")
+        now = acked_at or utc_now_iso()
+        with self._lock:
+            clauses = ["device_id = ?", "status != 'acked'"]
+            params: list[Any] = [clean_device]
+            if delivery_ids:
+                clean_ids = [item.strip() for item in delivery_ids if item and item.strip()]
+                if not clean_ids:
+                    return {"device_id": clean_device, "acked_ids": [], "pending_count": 0}
+                placeholders = ",".join("?" for _ in clean_ids)
+                clauses.append(f"id IN ({placeholders})")
+                params.extend(clean_ids)
+            if up_to_seq is not None:
+                clauses.append("seq <= ?")
+                params.append(int(up_to_seq))
+            rows = self._conn.execute(
+                f"SELECT id FROM delivery_ledger WHERE {' AND '.join(clauses)} ORDER BY seq ASC",
+                params,
+            ).fetchall()
+            acked_ids = [row["id"] for row in rows]
+            if acked_ids:
+                placeholders = ",".join("?" for _ in acked_ids)
+                with self._conn:
+                    self._conn.execute(
+                        f"""
+                        UPDATE delivery_ledger
+                        SET status = 'acked',
+                            acked_at = COALESCE(acked_at, ?),
+                            updated_at = ?
+                        WHERE id IN ({placeholders})
+                        """,
+                        [now, now, *acked_ids],
+                    )
+            pending_row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM delivery_ledger WHERE device_id = ? AND status != 'acked'",
+                (clean_device,),
+            ).fetchone()
+            pending_count = int(pending_row["cnt"]) if pending_row else 0
+            return {
+                "device_id": clean_device,
+                "acked_ids": acked_ids,
+                "pending_count": pending_count,
             }

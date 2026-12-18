@@ -13,6 +13,16 @@ from .bubbles import (
 )
 from .chat_engine import ChatEngine, EventHub, SimpleGroupSpeakerSelector
 from .config import ConfigurationError, Settings
+from .director import (
+    BubbleFilterResult,
+    CharacterRelationship,
+    DirectorConfig,
+    GroupPromptPrefixCache,
+    RuleBasedGroupDirector,
+    compute_text_similarity,
+    filter_group_bubbles,
+    is_group_filler,
+)
 from .gateway import (
     AsyncModelGateway,
     AsyncOpenAICompatibleGateway,
@@ -21,33 +31,88 @@ from .gateway import (
     UnconfiguredGateway,
 )
 from .personas import INITIAL_PERSONAS, PERSONA_BY_ID, CharacterPersona
-from .store import ConflictError, JuusStore, NotFoundError, StoreError
+from .proactive import (
+    MAX_CONSECUTIVE_UNANSWERED,
+    ProactiveDecision,
+    ProactiveEngine,
+    ProactiveRunResult,
+    ProactiveTrigger,
+    compute_backoff_cooldown_minutes,
+    evaluate_proactive_eligibility,
+    is_in_dnd_window,
+)
+from .push import (
+    AsyncPushClient,
+    DeliveryDispatcher,
+    NoopPushClient,
+    NtfyPushClient,
+    PushPayload,
+    PushResult,
+)
+from .schedule import (
+    CharacterScheduleProfile,
+    CharacterStatusSnapshot,
+    ScheduleBlock,
+    ScheduleEngine,
+    format_schedule_prompt_note,
+    generate_daily_schedule,
+)
+from .store import VALID_PROACTIVE_REASONS, ConflictError, JuusStore, NotFoundError, StoreError
 
 __all__ = [
     "AsyncModelGateway",
     "AsyncOpenAICompatibleGateway",
+    "AsyncPushClient",
     "Bubble",
+    "BubbleFilterResult",
     "BubblePolicy",
     "CharacterPersona",
+    "CharacterRelationship",
+    "CharacterScheduleProfile",
+    "CharacterStatusSnapshot",
     "ChatEngine",
     "ConflictError",
     "ConfigurationError",
+    "DeliveryDispatcher",
+    "DirectorConfig",
     "EventHub",
     "GatewayError",
     "GatewayNotConfiguredError",
+    "GroupPromptPrefixCache",
     "INITIAL_PERSONAS",
     "JuusStore",
+    "MAX_CONSECUTIVE_UNANSWERED",
+    "NoopPushClient",
     "NotFoundError",
+    "NtfyPushClient",
     "PERSONA_BY_ID",
     "ParseResult",
+    "ProactiveDecision",
+    "ProactiveEngine",
+    "ProactiveRunResult",
+    "ProactiveTrigger",
+    "PushPayload",
+    "PushResult",
+    "RuleBasedGroupDirector",
+    "ScheduleBlock",
+    "ScheduleEngine",
     "Settings",
     "ShapeResult",
     "ShapedBubble",
     "SimpleGroupSpeakerSelector",
     "StoreError",
     "UnconfiguredGateway",
+    "VALID_PROACTIVE_REASONS",
+    "compute_backoff_cooldown_minutes",
+    "compute_text_similarity",
     "compute_typing_delay_ms",
     "create_app",
+    "evaluate_proactive_eligibility",
+    "filter_group_bubbles",
+    "format_schedule_prompt_note",
+    "generate_daily_schedule",
+    "is_group_filler",
+    "is_in_dnd_window",
     "parse_bubbles",
     "shape_reply",
 ]

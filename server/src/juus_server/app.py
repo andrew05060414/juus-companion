@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,11 @@ from pydantic import BaseModel, Field
 
 from .chat_engine import ChatEngine, GroupSpeakerSelector, format_sse_event
 from .config import Settings
+from .director import RuleBasedGroupDirector
 from .gateway import AsyncModelGateway, UnconfiguredGateway, build_gateway
+from .proactive import ProactiveEngine, ProactiveTrigger
+from .push import AsyncPushClient, DeliveryDispatcher, build_push_client
+from .schedule import ScheduleEngine
 from .store import ConflictError, JuusStore, NotFoundError, StoreError
 
 _AVATAR_EXTENSIONS = (".png", ".webp", ".jpg", ".jpeg")
@@ -54,6 +59,41 @@ class SettingsPatchRequest(BaseModel):
     theme: str | None = Field(default=None, max_length=40)
 
 
+class RelationshipUpdateRequest(BaseModel):
+    warmth: float | None = Field(default=None, ge=0.0, le=1.0)
+    banter: float | None = Field(default=None, ge=0.0, le=1.0)
+    shared_memes: list[str] | None = Field(default=None, max_length=8)
+
+
+class ProactiveConfigPatchRequest(BaseModel):
+    enabled: bool | None = None
+    daily_limit: int | None = Field(default=None, ge=0, le=20)
+    base_cooldown_minutes: int | None = Field(default=None, ge=1, le=1440)
+    dnd_start: str | None = Field(default=None, max_length=5)
+    dnd_end: str | None = Field(default=None, max_length=5)
+    allowed_reasons: list[str] | None = None
+
+
+class ProactiveTriggerRequest(BaseModel):
+    character_id: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=64)
+    detail: str = Field(min_length=1, max_length=500)
+    conversation_id: str | None = Field(default=None, max_length=128)
+    device_id: str = Field(default="default", min_length=1, max_length=64)
+
+
+class DeliveryAckBatchRequest(BaseModel):
+    device_id: str = Field(default="default", min_length=1, max_length=64)
+    delivery_ids: list[str] | None = None
+    up_to_seq: int | None = Field(default=None, ge=1)
+
+
+class DeliveryRetryRequest(BaseModel):
+    device_id: str | None = Field(default=None, max_length=64)
+    max_attempts: int = Field(default=5, ge=1, le=20)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
 def _resolve_avatar_file(
     avatars_dir: Path, character_id: str, preferred_filename: str
 ) -> Path | None:
@@ -76,15 +116,24 @@ def _resolve_avatar_file(
     return None
 
 
-def _decorate_character(character: dict[str, Any], avatars_dir: Path) -> dict[str, Any]:
+def _decorate_character(
+    character: dict[str, Any],
+    avatars_dir: Path,
+    *,
+    schedule_engine: ScheduleEngine | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     avatar_file = _resolve_avatar_file(
         avatars_dir, character["id"], character.get("avatar_filename", "")
     )
-    return {
+    payload: dict[str, Any] = {
         **character,
         "avatar_url": f"/api/v1/characters/{character['id']}/avatar",
         "has_avatar": avatar_file is not None,
     }
+    if schedule_engine is not None:
+        payload["schedule_status"] = schedule_engine.snapshot(character["id"], now).to_dict()
+    return payload
 
 
 def create_app(
@@ -93,6 +142,10 @@ def create_app(
     store: JuusStore | None = None,
     gateway: AsyncModelGateway | None = None,
     speaker_selector: GroupSpeakerSelector | None = None,
+    director: RuleBasedGroupDirector | None = None,
+    schedule_engine: ScheduleEngine | None = None,
+    push_client: AsyncPushClient | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Create a configured Juus Companion v0.5 FastAPI application."""
     runtime_settings = settings or Settings.from_env_lenient()
@@ -107,10 +160,29 @@ def create_app(
         },
     )
     runtime_gateway = gateway or build_gateway(runtime_settings)
+    runtime_clock = clock or (lambda: datetime.now(timezone.utc))
+    runtime_schedule = schedule_engine or ScheduleEngine(
+        seed_salt=runtime_settings.schedule_seed,
+        tz_name=runtime_settings.timezone,
+    )
+    runtime_director = director or RuleBasedGroupDirector(schedule_engine=runtime_schedule)
+    runtime_push = push_client or build_push_client(runtime_settings)
+    dispatcher = DeliveryDispatcher(store=runtime_store, push_client=runtime_push)
     engine = ChatEngine(
         store=runtime_store,
         gateway=runtime_gateway,
         speaker_selector=speaker_selector,
+        director=runtime_director,
+        schedule_engine=runtime_schedule,
+        clock=runtime_clock,
+    )
+    proactive_engine = ProactiveEngine(
+        store=runtime_store,
+        gateway=runtime_gateway,
+        schedule_engine=runtime_schedule,
+        dispatcher=dispatcher,
+        event_hub=engine.events,
+        clock=runtime_clock,
     )
     avatars_dir = runtime_settings.avatars_path
 
@@ -120,6 +192,7 @@ def create_app(
             yield
         finally:
             await engine.shutdown()
+            await dispatcher.aclose()
             if owns_store:
                 runtime_store.close()
 
@@ -140,6 +213,10 @@ def create_app(
     app.state.settings = runtime_settings
     app.state.store = runtime_store
     app.state.engine = engine
+    app.state.schedule = runtime_schedule
+    app.state.director = runtime_director
+    app.state.dispatcher = dispatcher
+    app.state.proactive = proactive_engine
 
     @app.exception_handler(NotFoundError)
     async def _handle_not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
@@ -166,14 +243,18 @@ def create_app(
             "version": "0.5.0",
             "environment": runtime_settings.environment,
             "gateway_configured": _is_gateway_configured(),
+            "ntfy_configured": runtime_push.configured,
+            "timezone": runtime_settings.timezone,
             "model_name": runtime_settings.model_name,
             "database": "sqlite",
         }
 
     @app.get("/api/v1/bootstrap")
     async def bootstrap() -> dict[str, Any]:
+        now = runtime_clock()
         characters = [
-            _decorate_character(char, avatars_dir) for char in runtime_store.list_characters()
+            _decorate_character(char, avatars_dir, schedule_engine=runtime_schedule, now=now)
+            for char in runtime_store.list_characters()
         ]
         conversations = runtime_store.list_conversations()
         secretary = runtime_store.get_secretary_state()
@@ -184,6 +265,7 @@ def create_app(
             "secretary": secretary,
             "settings": cfg,
             "gateway_configured": _is_gateway_configured(),
+            "ntfy_configured": runtime_push.configured,
             "model_name": runtime_settings.model_name,
         }
 
@@ -192,14 +274,45 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/v1/characters")
     async def list_characters() -> list[dict[str, Any]]:
-        return [_decorate_character(char, avatars_dir) for char in runtime_store.list_characters()]
+        now = runtime_clock()
+        return [
+            _decorate_character(char, avatars_dir, schedule_engine=runtime_schedule, now=now)
+            for char in runtime_store.list_characters()
+        ]
 
     @app.get("/api/v1/characters/{character_id}")
     async def get_character(character_id: str) -> dict[str, Any]:
         char = runtime_store.get_character(character_id)
         if char is None:
             raise NotFoundError(f"unknown character: {character_id}")
-        return _decorate_character(char, avatars_dir)
+        return _decorate_character(
+            char, avatars_dir, schedule_engine=runtime_schedule, now=runtime_clock()
+        )
+
+    @app.get("/api/v1/characters/{character_id}/schedule")
+    async def get_character_schedule(
+        character_id: str,
+        at: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if runtime_store.get_character(character_id) is None:
+            raise NotFoundError(f"unknown character: {character_id}")
+        if at:
+            try:
+                target_dt = datetime.fromisoformat(at)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"invalid ISO timestamp: {at}") from exc
+        else:
+            target_dt = runtime_clock()
+        local_dt = runtime_schedule.to_local(target_dt)
+        blocks = runtime_schedule.daily_blocks(character_id, local_dt.date())
+        snapshot = runtime_schedule.snapshot(character_id, target_dt)
+        return {
+            "character_id": character_id,
+            "date": local_dt.date().isoformat(),
+            "timezone": runtime_settings.timezone,
+            "current": snapshot.to_dict(),
+            "blocks": [block.to_dict() for block in blocks],
+        }
 
     @app.get("/api/v1/characters/{character_id}/avatar")
     async def get_character_avatar(character_id: str) -> Response:
@@ -238,7 +351,9 @@ def create_app(
 
     @app.post("/api/v1/conversations/{conversation_id}/memberships", status_code=201)
     async def add_group_member(conversation_id: str, body: MemberAddRequest) -> dict[str, Any]:
-        return runtime_store.add_group_member(conversation_id, body.character_id)
+        added = runtime_store.add_group_member(conversation_id, body.character_id)
+        runtime_director.prefix_cache.invalidate_conversation(conversation_id)
+        return added
 
     @app.delete(
         "/api/v1/conversations/{conversation_id}/memberships/{character_id}",
@@ -246,6 +361,7 @@ def create_app(
     )
     async def remove_group_member(conversation_id: str, character_id: str) -> Response:
         runtime_store.remove_group_member(conversation_id, character_id)
+        runtime_director.prefix_cache.invalidate_conversation(conversation_id)
         return Response(status_code=204)
 
     # ------------------------------------------------------------------
@@ -460,6 +576,7 @@ def create_app(
         return {
             **runtime_store.get_settings(),
             "gateway_configured": _is_gateway_configured(),
+            "ntfy_configured": runtime_push.configured,
             "model_name": runtime_settings.model_name,
         }
 
@@ -470,7 +587,103 @@ def create_app(
         return {
             **updated,
             "gateway_configured": _is_gateway_configured(),
+            "ntfy_configured": runtime_push.configured,
             "model_name": runtime_settings.model_name,
         }
+
+    # ------------------------------------------------------------------
+    # Lightweight Inter-Character Relationships
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/relationships")
+    async def list_relationships() -> list[dict[str, Any]]:
+        return runtime_store.list_relationships()
+
+    @app.put("/api/v1/relationships/{char_a}/{char_b}")
+    async def upsert_relationship(
+        char_a: str, char_b: str, body: RelationshipUpdateRequest
+    ) -> dict[str, Any]:
+        return runtime_store.upsert_relationship(
+            char_a,
+            char_b,
+            warmth=body.warmth,
+            banter=body.banter,
+            shared_memes=body.shared_memes,
+        )
+
+    # ------------------------------------------------------------------
+    # Anti-Spam Proactive Bubbling
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/proactive/configs")
+    async def list_proactive_configs() -> list[dict[str, Any]]:
+        return runtime_store.list_proactive_configs()
+
+    @app.patch("/api/v1/proactive/configs/{character_id}")
+    async def patch_proactive_config(
+        character_id: str, body: ProactiveConfigPatchRequest
+    ) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        return (
+            runtime_store.update_proactive_config(character_id, patch)
+            if patch
+            else runtime_store.get_proactive_config(character_id)
+        )
+
+    @app.get("/api/v1/proactive/state/{character_id}")
+    async def get_proactive_state(character_id: str) -> dict[str, Any]:
+        return proactive_engine.inspect_character(character_id)
+
+    @app.post("/api/v1/proactive/trigger")
+    async def trigger_proactive(body: ProactiveTriggerRequest) -> dict[str, Any]:
+        result = await proactive_engine.trigger(
+            ProactiveTrigger(
+                character_id=body.character_id,
+                reason=body.reason,
+                detail=body.detail,
+                conversation_id=body.conversation_id,
+                device_id=body.device_id,
+            )
+        )
+        return result.to_dict()
+
+    # ------------------------------------------------------------------
+    # Delivery Confirmation Ledger & ntfy Wake-up Retries
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/deliveries")
+    async def sync_deliveries(
+        device_id: str = Query(default="default", min_length=1, max_length=64),
+        after: int | None = Query(default=None, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+        include_acked: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return runtime_store.sync_deliveries(
+            device_id=device_id,
+            after_seq=after,
+            limit=limit,
+            include_acked=include_acked,
+        )
+
+    @app.put("/api/v1/deliveries/{delivery_id}/ack")
+    async def ack_delivery(
+        delivery_id: str,
+        device_id: str | None = Query(default=None, max_length=64),
+    ) -> dict[str, Any]:
+        return runtime_store.ack_delivery(delivery_id, device_id=device_id)
+
+    @app.post("/api/v1/deliveries/ack")
+    async def ack_deliveries_batch(body: DeliveryAckBatchRequest) -> dict[str, Any]:
+        return runtime_store.ack_deliveries_batch(
+            device_id=body.device_id,
+            delivery_ids=body.delivery_ids,
+            up_to_seq=body.up_to_seq,
+        )
+
+    @app.post("/api/v1/deliveries/retry")
+    async def retry_deliveries(body: DeliveryRetryRequest | None = None) -> dict[str, Any]:
+        req = body or DeliveryRetryRequest()
+        return await dispatcher.retry_pending(
+            device_id=req.device_id,
+            max_attempts=req.max_attempts,
+            limit=req.limit,
+        )
 
     return app
