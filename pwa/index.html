@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="juus-light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#142646" id="meta-theme-color">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="啾信 JUUs">
+  <title>啾信 · JUUs Companion</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell" data-layout="dual" data-mobile-pane="list">
+    <aside class="sidebar" aria-label="会话列表">
+      <header class="sidebar-header">
+        <div class="brand-lockup">
+          <div class="brand-emblem" aria-hidden="true">
+            <span class="brand-emblem-mark">J</span>
+            <span class="brand-emblem-dot"></span>
+          </div>
+          <div class="brand-copy">
+            <h1 class="brand-title">啾信 <span class="brand-tag">JUUs</span></h1>
+            <p class="brand-subtitle" id="connection-status">正在连接港区通讯…</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn" id="btn-new-group" title="新建小群" aria-label="新建小群">＋群</button>
+          <button type="button" class="icon-btn" id="btn-open-settings" title="设置与当班秘书舰" aria-label="设置与当班秘书舰">⚙</button>
+        </div>
+      </header>
+
+      <div class="sidebar-tools">
+        <label class="search-box" aria-label="筛选会话">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input id="conversation-filter" type="search" autocomplete="off" placeholder="搜索舰娘或小群…">
+        </label>
+        <div class="filter-tabs" role="tablist" aria-label="会话分类">
+          <button type="button" class="filter-tab active" data-filter="all" role="tab" aria-selected="true">全部</button>
+          <button type="button" class="filter-tab" data-filter="direct" role="tab" aria-selected="false">单聊</button>
+          <button type="button" class="filter-tab" data-filter="group" role="tab" aria-selected="false">小群</button>
+        </div>
+      </div>
+
+      <div id="secretary-banner" class="secretary-banner" role="region" aria-label="当前当班秘书舰"></div>
+
+      <nav id="conversation-list" class="conversation-list" aria-label="聊天会话"></nav>
+
+      <footer class="sidebar-footer">
+        <span class="disclaimer-pill">非官方同人项目 · 本地头像优先</span>
+        <button type="button" class="text-btn" id="btn-quick-theme" title="切换深浅色主题">切换深色</button>
+      </footer>
+    </aside>
+
+    <main class="chat-pane" aria-label="聊天窗口">
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <button type="button" class="icon-btn mobile-back-btn" id="btn-back-list" aria-label="返回会话列表">←</button>
+          <div id="chat-header-avatar" class="chat-header-avatar"></div>
+          <div class="chat-header-meta">
+            <div class="chat-title-row">
+              <h2 id="chat-title" class="chat-title">选择一位舰娘</h2>
+              <span id="chat-badge" class="badge hidden">当班秘书舰</span>
+            </div>
+            <p id="chat-status" class="chat-status">点击左侧会话开始聊天</p>
+          </div>
+        </div>
+        <div class="chat-header-actions">
+          <button type="button" class="icon-btn" id="btn-toggle-search" title="搜索当前会话消息" aria-label="搜索消息">⌕</button>
+          <button type="button" class="icon-btn" id="btn-export-chat" title="导出当前会话记录" aria-label="导出记录">导出</button>
+          <button type="button" class="icon-btn danger-ghost" id="btn-clear-chat" title="清空当前会话记录" aria-label="清空记录">清空</button>
+        </div>
+      </header>
+
+      <section id="message-search-bar" class="message-search-bar hidden" aria-label="消息搜索">
+        <input id="message-search-input" type="search" autocomplete="off" placeholder="搜索本会话聊天记录…">
+        <span id="message-search-count" class="search-count"></span>
+        <button type="button" class="text-btn" id="btn-close-search">关闭</button>
+      </section>
+
+      <section id="group-members-bar" class="group-members-bar hidden" aria-label="小群成员"></section>
+
+      <section id="timeline" class="timeline" aria-live="polite" aria-label="消息记录"></section>
+
+      <div id="typing-indicator" class="typing-indicator hidden" aria-live="polite"></div>
+
+      <footer class="composer-dock">
+        <div id="reply-preview" class="reply-preview hidden" aria-label="引用回复预览">
+          <div class="reply-preview-body">
+            <span id="reply-preview-sender" class="reply-preview-sender"></span>
+            <span id="reply-preview-text" class="reply-preview-text"></span>
+          </div>
+          <button type="button" class="icon-btn compact" id="btn-cancel-reply" aria-label="取消引用">✕</button>
+        </div>
+
+        <div id="mention-picker" class="mention-picker hidden" role="listbox" aria-label="选择要提及的舰娘"></div>
+
+        <form id="composer-form" class="composer-form" autocomplete="off">
+          <button type="button" class="icon-btn mention-trigger hidden" id="btn-mention-trigger" title="提及小群成员" aria-label="提及成员">@</button>
+          <textarea
+            id="message-input"
+            class="message-input"
+            rows="1"
+            placeholder="发一句日常的话…（Enter 发送，Shift+Enter 换行）"
+            aria-label="输入消息"
+          ></textarea>
+          <button type="submit" id="btn-send" class="send-btn">发送</button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <div id="group-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
+    <div class="modal-card">
+      <header class="modal-header">
+        <h3 id="group-modal-title">新建小群</h3>
+        <button type="button" class="icon-btn compact" data-close-modal="group-modal" aria-label="关闭">✕</button>
+      </header>
+      <form id="group-form" class="modal-body">
+        <label class="field">
+          <span class="field-label">群名称</span>
+          <input id="group-title-input" type="text" maxlength="40" placeholder="例如：港区茶话会（留空自动生成）">
+        </label>
+        <div class="field">
+          <span class="field-label">选择成员（2 ~ 5 位舰娘）</span>
+          <div id="group-member-options" class="member-checklist"></div>
+        </div>
+        <p id="group-form-error" class="form-error hidden" role="alert"></p>
+        <footer class="modal-footer">
+          <button type="button" class="secondary-btn" data-close-modal="group-modal">取消</button>
+          <button type="submit" class="primary-btn" id="btn-submit-group">创建小群</button>
+        </footer>
+      </form>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card wide">
+      <header class="modal-header">
+        <h3 id="settings-modal-title">港区设置</h3>
+        <button type="button" class="icon-btn compact" data-close-modal="settings-modal" aria-label="关闭">✕</button>
+      </header>
+      <div class="modal-body">
+        <section class="settings-section">
+          <h4>当班秘书舰</h4>
+          <p class="settings-hint">当班秘书舰将置顶显示在会话列表顶部，并作为后续 Stage 3 港区巡检唯一授权单聊角色。</p>
+          <div id="secretary-selector" class="secretary-grid"></div>
+        </section>
+
+        <section class="settings-section">
+          <h4>界面主题</h4>
+          <div class="theme-switcher" role="radiogroup" aria-label="选择主题">
+            <button type="button" class="theme-option" data-theme-choice="juus-light">JUUs 浅色（海蓝晴空）</button>
+            <button type="button" class="theme-option" data-theme-choice="juus-dark">港区深色（夜航护眼）</button>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h4>服务端连接</h4>
+          <label class="field">
+            <span class="field-label">后端 API 地址（留空默认同源）</span>
+            <input id="api-base-input" type="url" placeholder="例如 http://127.0.0.1:8000">
+          </label>
+          <div class="settings-inline-actions">
+            <button type="button" class="secondary-btn" id="btn-save-api-base">保存并重新同步</button>
+            <span id="settings-sync-note" class="settings-hint"></span>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <h4>本地头像说明</h4>
+          <p class="settings-hint">若服务端本地 <code>data/avatars/&lt;角色ID&gt;.png/.webp/.jpg</code> 存在，将自动加载；未放置官图时自动使用阵营徽章占位，仓库不含任何游戏素材。</p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>

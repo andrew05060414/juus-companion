@@ -36,6 +36,21 @@ jobs:
       - name: Pytest
         run: uv run pytest
 
+  pwa-frontend:
+    name: PWA frontend regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run PWA UI regression suite
+        run: node tests/test_pwa_ui.mjs
+      - name: Run native chat UI regression suite
+        run: node tests/test_native_chat_ui.cjs
+
   repository-guard:
     name: Material guard
     runs-on: ubuntu-latest
