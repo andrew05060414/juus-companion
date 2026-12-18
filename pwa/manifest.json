@@ -1,0 +1,13 @@
+{
+  "name": "啾信 JUUs Companion",
+  "short_name": "啾信 JUUs",
+  "description": "JUUs 风格碧蓝航线同人陪伴聊天 PWA（非官方同人项目，仓库不含任何游戏素材）",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#142646",
+  "background_color": "#edf2f8",
+  "lang": "zh-CN",
+  "categories": ["social", "entertainment"]
+}
