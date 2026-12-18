@@ -1,4 +1,4 @@
-"""Pure bubble protocol helpers; no gateway, storage, logging or framework I/O."""
+"""Pure bubble protocol and v0.5 de-AI shaping helpers; stdlib-only, no I/O."""
 
 from __future__ import annotations
 
@@ -12,6 +12,52 @@ BUBBLE_TAG_RE = re.compile(r"<bubble\s*>(.*?)</bubble\s*>", re.DOTALL | re.IGNOR
 BUBBLE_EDGE_RE = re.compile(r"</?bubble\s*>", re.IGNORECASE)
 _MEDIA = re.compile(r"\[(语音|表情)[ \t]*[:：][ \t]*([^\]\r\n]*)\]")
 _MEDIA_START = re.compile(r"\[(?:语音|表情)\s*[:：]")
+
+_FENCED_CODE_RE = re.compile(r"```[A-Za-z0-9_+-]*\r?\n[\s\S]*?```")
+_MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
+_RAW_URL_RE = re.compile(r"https?://[^\s<>()]+")
+_SLASH_SPLIT_RE = re.compile(r"(?:^|\s)//(?:\s|$)|\s*//\s*")
+_PLACEHOLDER_TOKEN_RE = re.compile(r"\x00(?:CODE|URL)\d+\x00")
+_SKIP_RE = re.compile(r"^\s*\[?\s*skip\s*\]?\s*[.。!！]*\s*$", re.IGNORECASE)
+
+_MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+", re.MULTILINE)
+_MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?", re.MULTILINE)
+_MD_BULLET_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+", re.MULTILINE)
+_MD_BOLD_STAR_RE = re.compile(r"\*\*([^\n*]+?)\*\*")
+_MD_BOLD_UNDER_RE = re.compile(r"__([^\n_]+?)__")
+_MD_STRIKE_RE = re.compile(r"~~([^\n~]+?)~~")
+_MD_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+_STAGE_LINE_RE = re.compile(
+    r"^\s*(?:旁白|场景|动作|舞台|心理|narration|action|stage)\s*[:：].*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ASTERISK_ACTION_RE = re.compile(r"(?<!\d)[*＊](?![\s*＊])([^*\n＊]{1,160}?)(?<!\s)[*＊](?!\d)")
+_MULTILINE_ASTERISK_ACTION_RE = re.compile(r"(?<!\d)[*＊]([^\s*＊][\s\S]{1,160}?\S)[*＊](?!\d)")
+_TEMPLATE_USER_MACRO_RE = re.compile(r"\{\{\s*user\s*\}\}", re.IGNORECASE)
+_TEMPLATE_OTHER_MACRO_RE = re.compile(r"\{\{[^{}\r\n]+\}\}")
+
+_AI_LEADING_FILLER_RE = re.compile(
+    r"^\s*(?:(?:好的|当然可以|没问题|明白了)[，,。！!\s]*)?"
+    r"(?:作为一个\s*AI(?:语言模型|助手)?|作为人工智能(?:助手)?|很高兴为您服务|"
+    r"非常乐意为您解答|以下(?:是|为您)(?:整理|提供)(?:的)?[^。！？!?\n]{0,16}|"
+    r"总而言之|综上所述)[，,。！!：:\s]*",
+    re.IGNORECASE,
+)
+_AI_TRAILING_FILLER_RE = re.compile(
+    r"[，,。！!\s]*(?:请问还有什么(?:其他)?我可以帮(?:助)?您(?:的吗)?[？?]?|"
+    r"如果(?:您)?还有(?:任何)?(?:其他)?问题[，,]?(?:请)?随时(?:告诉我|联系我|提问)[。！!]?|"
+    r"如有(?:任何)?(?:其他)?需要[，,]?(?:请)?随时(?:告诉我|联系我)[。！!]?|"
+    r"希望(?:以上内容|这些信息|这)?(?:能)?对您有所帮助[。！!]?|"
+    r"祝您(?:今天|生活|工作)?愉快[。！!]?)\s*$",
+    re.IGNORECASE,
+)
+_AI_STANDALONE_FILLER_RE = re.compile(
+    r"^\s*(?:请问还有什么(?:其他)?我可以帮(?:助)?您(?:的吗)?[？?]?|"
+    r"很高兴为您服务[。！!]?|"
+    r"如有(?:任何)?问题[，,]?随时告诉我[。！!]?|"
+    r"希望对您有所帮助[。！!]?)\s*$"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +89,19 @@ class Bubble:
 
 
 @dataclass(frozen=True, slots=True)
+class ShapedBubble:
+    """A cleaned chat bubble ready for delivery, including pacing metadata."""
+
+    kind: BubbleKind
+    text: str
+    media_id: str | None = None
+    typing_delay_ms: int = 0
+
+    def to_bubble(self) -> Bubble:
+        return Bubble(kind=self.kind, text=self.text, media_id=self.media_id)
+
+
+@dataclass(frozen=True, slots=True)
 class TraceWarning:
     """Safe metadata for the caller to persist in prompt_trace (no raw content)."""
 
@@ -59,6 +118,44 @@ class ParseResult:
     @property
     def needs_retry(self) -> bool:
         return not self.bubbles
+
+
+@dataclass(frozen=True, slots=True)
+class ShapeResult:
+    """Structured result of v0.5 de-AI bubble shaping."""
+
+    bubbles: tuple[ShapedBubble, ...]
+    warnings: tuple[TraceWarning, ...]
+    used_fallback: bool
+    skipped: bool = False
+
+    @property
+    def needs_retry(self) -> bool:
+        return not self.skipped and not self.bubbles
+
+
+def is_skip_reply(output: str) -> bool:
+    """Return True if the model explicitly opted out of speaking in a group turn."""
+    stripped = BUBBLE_EDGE_RE.sub("", output).strip()
+    return bool(_SKIP_RE.match(stripped))
+
+
+def compute_typing_delay_ms(
+    text: str,
+    *,
+    policy: BubblePolicy = DEFAULT_BUBBLE_POLICY,
+    min_ms: int = 240,
+    max_ms: int = 2400,
+    base_ms: int = 160,
+) -> int:
+    """Estimate natural typing duration in milliseconds for one chat bubble."""
+    if policy.typing_ms_per_char <= 0:
+        return 0
+    visible_chars = len(text.strip())
+    if visible_chars == 0:
+        return 0
+    estimate = base_ms + int(round(visible_chars * policy.typing_ms_per_char))
+    return max(min_ms, min(max_ms, estimate))
 
 
 def _without_actions(text: str) -> str:
@@ -177,6 +274,240 @@ def parse_bubbles(
     if not kept:
         warnings.append(TraceWarning("empty_reply"))
     return ParseResult(kept, tuple(warnings), used_fallback=not matches)
+
+
+def _protect_code_and_urls(text: str) -> tuple[str, dict[str, str]]:
+    """Replace fenced code blocks and URLs with sentinel tokens before shaping."""
+    placeholders: dict[str, str] = {}
+    code_counter = 0
+    url_counter = 0
+
+    def _replace_code(match: re.Match[str]) -> str:
+        nonlocal code_counter
+        block = match.group(0)
+        # If the model wrapped <bubble> tags in a markdown fence, unwrap instead of protecting.
+        if BUBBLE_TAG_RE.search(block):
+            inner = re.sub(r"^```[A-Za-z0-9_+-]*\r?\n", "", block)
+            return inner.removesuffix("```")
+        token = f"\x00CODE{code_counter}\x00"
+        code_counter += 1
+        placeholders[token] = block
+        return token
+
+    protected = _FENCED_CODE_RE.sub(_replace_code, text)
+
+    def _replace_md_link(match: re.Match[str]) -> str:
+        nonlocal url_counter
+        label = match.group(1).strip()
+        url = match.group(2).strip()
+        token = f"\x00URL{url_counter}\x00"
+        url_counter += 1
+        placeholders[token] = url
+        if not label or label == url:
+            return token
+        return f"{label} {token}"
+
+    protected = _MARKDOWN_LINK_RE.sub(_replace_md_link, protected)
+
+    def _replace_url(match: re.Match[str]) -> str:
+        nonlocal url_counter
+        raw_url = match.group(0)
+        trailing = ""
+        while raw_url and raw_url[-1] in ".,!?;:。，！？；：":
+            trailing = raw_url[-1] + trailing
+            raw_url = raw_url[:-1]
+        token = f"\x00URL{url_counter}\x00"
+        url_counter += 1
+        placeholders[token] = raw_url
+        return f"{token}{trailing}"
+
+    protected = _RAW_URL_RE.sub(_replace_url, protected)
+    return protected, placeholders
+
+
+def _restore_placeholders(text: str, placeholders: Mapping[str, str]) -> str:
+    if not placeholders:
+        return text
+    return _PLACEHOLDER_TOKEN_RE.sub(lambda m: placeholders.get(m.group(0), m.group(0)), text)
+
+
+def _strip_de_ai_noise(text: str, *, strip_actions: bool) -> str:
+    cleaned = _TEMPLATE_USER_MACRO_RE.sub("指挥官", text)
+    cleaned = _TEMPLATE_OTHER_MACRO_RE.sub("", cleaned)
+    cleaned = _STAGE_LINE_RE.sub("", cleaned)
+    # Unwrap Markdown formatting before asterisk action removal so **bold** keeps its text.
+    cleaned = _MD_HEADING_RE.sub("", cleaned)
+    cleaned = _MD_BLOCKQUOTE_RE.sub("", cleaned)
+    cleaned = _MD_BULLET_RE.sub("", cleaned)
+    cleaned = _MD_BOLD_STAR_RE.sub(r"\1", cleaned)
+    cleaned = _MD_BOLD_UNDER_RE.sub(r"\1", cleaned)
+    cleaned = _MD_STRIKE_RE.sub(r"\1", cleaned)
+    cleaned = _MD_INLINE_CODE_RE.sub(r"\1", cleaned)
+    if strip_actions:
+        cleaned = _ASTERISK_ACTION_RE.sub("", cleaned)
+        cleaned = _MULTILINE_ASTERISK_ACTION_RE.sub("", cleaned)
+        cleaned = _without_actions(cleaned)
+    cleaned = BUBBLE_EDGE_RE.sub("", cleaned)
+    cleaned = _AI_LEADING_FILLER_RE.sub("", cleaned)
+    cleaned = _AI_TRAILING_FILLER_RE.sub("", cleaned)
+    if _AI_STANDALONE_FILLER_RE.match(cleaned):
+        return ""
+    return cleaned.strip()
+
+
+def _split_preserving_tokens(
+    text: str, *, limit: int, placeholders: Mapping[str, str]
+) -> list[str]:
+    """Split text into short bubbles without ever breaking code blocks or URLs."""
+    # If the segment contains a fenced code block, preserve its line breaks intact.
+    if "\x00CODE" in text:
+        parts: list[str] = []
+        cursor = 0
+        for match in re.finditer(r"\x00CODE\d+\x00", text):
+            before = text[cursor : match.start()].strip()
+            if before:
+                parts.extend(
+                    _split_preserving_tokens(before, limit=limit, placeholders=placeholders)
+                )
+            parts.append(_restore_placeholders(match.group(0), placeholders).strip())
+            cursor = match.end()
+        after = text[cursor:].strip()
+        if after:
+            parts.extend(_split_preserving_tokens(after, limit=limit, placeholders=placeholders))
+        return [part for part in parts if part]
+
+    normalized = " ".join(text.split())
+    if not normalized:
+        return []
+    restored_whole = _restore_placeholders(normalized, placeholders)
+    if len(restored_whole) <= limit:
+        return [restored_whole]
+
+    # Split on sentence boundaries while keeping URL placeholders atomic.
+    sentences = re.findall(r"[^。！？!?～~…]+[。！？!?～~…]*|[。！？!?～~…]+", normalized)
+    parts = []
+    for sentence in sentences:
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        restored_sentence = _restore_placeholders(sentence, placeholders)
+        if len(restored_sentence) <= limit:
+            parts.append(restored_sentence)
+            continue
+        # If a URL lives in this sentence, keep the URL intact as an unbreakable unit.
+        tokens = re.findall(r"\x00URL\d+\x00|.", sentence)
+        current = ""
+        for token in tokens:
+            piece = placeholders.get(token, token)
+            if current and len(current) + len(piece) > limit:
+                if current.strip():
+                    parts.append(current.strip())
+                current = piece
+            else:
+                current += piece
+        if current.strip():
+            parts.append(current.strip())
+    return parts
+
+
+def shape_reply(
+    output: str,
+    *,
+    voice_candidates: Mapping[str, str] | None = None,
+    sticker_candidates: Mapping[str, str] | None = None,
+    policy: BubblePolicy = DEFAULT_BUBBLE_POLICY,
+    allow_skip: bool = False,
+) -> ShapeResult:
+    """Shape a raw model reply into 1..N natural short bubbles with typing delays.
+
+    Supports both ``<bubble>...</bubble>`` tags and ``//`` delimiters, removes
+    Markdown structure, customer-service filler, and stage-play actions, while
+    protecting fenced code blocks and URLs from corruption.
+    """
+    if allow_skip and is_skip_reply(output):
+        return ShapeResult(bubbles=(), warnings=(), used_fallback=False, skipped=True)
+
+    protected, placeholders = _protect_code_and_urls(output)
+    warnings: list[TraceWarning] = []
+    used_fallback = False
+
+    matches = list(BUBBLE_TAG_RE.finditer(protected))
+    if matches:
+        raw_sources: list[str] = []
+        for match in matches:
+            segment = match.group(1)
+            raw_sources.extend(_SLASH_SPLIT_RE.split(segment))
+        outside = BUBBLE_TAG_RE.sub("", protected).strip()
+        if outside:
+            warnings.append(TraceWarning("outside_tags_ignored"))
+    elif "//" in protected:
+        raw_sources = _SLASH_SPLIT_RE.split(BUBBLE_EDGE_RE.sub("\n", protected))
+    else:
+        used_fallback = True
+        warnings.append(TraceWarning("fallback_split"))
+        raw_sources = _fallback_sources(BUBBLE_EDGE_RE.sub("\n", protected), policy.strip_actions)
+
+    shaped: list[ShapedBubble] = []
+    for index, raw_segment in enumerate(raw_sources):
+        segment = raw_segment.strip()
+        if not segment:
+            continue
+        # Validate media tokens before any cleanup or splitting.
+        if _MEDIA_START.search(segment):
+            media = list(_MEDIA.finditer(segment))
+            valid = True
+            for item in media:
+                candidates = voice_candidates if item[1] == "语音" else sticker_candidates
+                if not candidates or not candidates.get(item[2].strip(), "").strip():
+                    warnings.append(TraceWarning("invalid_media_id", index))
+                    valid = False
+            if len(media) != 1 or media[0].group(0) != segment:
+                warnings.append(TraceWarning("malformed_media_bubble", index))
+                valid = False
+            if valid:
+                item = media[0]
+                candidates = voice_candidates if item[1] == "语音" else sticker_candidates
+                media_id = item[2].strip()
+                kind: BubbleKind = "voice" if item[1] == "语音" else "sticker"
+                caption = candidates[media_id].strip()
+                shaped.append(
+                    ShapedBubble(
+                        kind=kind,
+                        text=caption,
+                        media_id=media_id,
+                        typing_delay_ms=compute_typing_delay_ms(caption, policy=policy),
+                    )
+                )
+            continue
+
+        cleaned = _strip_de_ai_noise(segment, strip_actions=policy.strip_actions)
+        if not cleaned:
+            continue
+
+        # Split multi-line untagged text cleanly while keeping fenced code blocks whole.
+        lines = [cleaned] if "\x00CODE" in cleaned else [ln.strip() for ln in cleaned.splitlines()]
+        for line in lines:
+            if not line:
+                continue
+            for piece in _split_preserving_tokens(
+                line, limit=policy.max_chars, placeholders=placeholders
+            ):
+                if piece:
+                    shaped.append(
+                        ShapedBubble(
+                            kind="text",
+                            text=piece,
+                            media_id=None,
+                            typing_delay_ms=compute_typing_delay_ms(piece, policy=policy),
+                        )
+                    )
+
+    if len(shaped) > policy.max_bubbles:
+        warnings.append(TraceWarning("bubble_limit"))
+    kept = tuple(shaped[: policy.max_bubbles])
+    if not kept:
+        warnings.append(TraceWarning("empty_reply"))
+    return ShapeResult(bubbles=kept, warnings=tuple(warnings), used_fallback=used_fallback)
 
 
 def render_bubbles(text: str, *, policy: BubblePolicy = DEFAULT_BUBBLE_POLICY) -> str:
