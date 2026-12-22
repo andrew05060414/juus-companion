@@ -9,6 +9,7 @@ export function createInitialState() {
     characters: DEFAULT_CHARACTERS.map(normalizeCharacter),
     conversations: [],
     messagesByConversation: new Map(),
+    approvalsByConversation: new Map(),
     secretaryCharacterId: 'belfast',
     activeConversationId: null,
     filterType: 'all',
@@ -18,10 +19,43 @@ export function createInitialState() {
     typingByConversation: new Map(),
     replyTarget: null,
     theme: THEME_LIGHT,
+    troubleshootingMode: false,
     layoutMode: 'dual',
     mobilePane: 'list',
     sendingByConversation: new Map(),
   };
+}
+
+export function normalizeApproval(raw) {
+  return {
+    id: String(raw?.id || ''),
+    request_id: String(raw?.request_id || ''),
+    conversation_id: String(raw?.conversation_id || ''),
+    character_id: String(raw?.character_id || ''),
+    tool_name: String(raw?.tool_name || ''),
+    tier: raw?.tier === 'L2' ? 'L2' : 'L1',
+    arguments: raw?.arguments && typeof raw.arguments === 'object' ? raw.arguments : {},
+    reason: String(raw?.reason || ''),
+    diff: Array.isArray(raw?.diff) ? raw.diff : null,
+    revision: raw?.revision ? String(raw.revision) : null,
+    requires_double_confirm: Boolean(raw?.requires_double_confirm || raw?.tier === 'L2'),
+    status: String(raw?.status || 'pending'),
+    decision_note: raw?.decision_note ? String(raw.decision_note) : null,
+    result: raw?.result || null,
+    error: raw?.error ? String(raw.error) : null,
+    created_at: raw?.created_at || '',
+    decided_at: raw?.decided_at || null,
+  };
+}
+
+export function upsertApproval(list, incoming) {
+  const normalized = normalizeApproval(incoming);
+  if (!normalized.id) return list;
+  const idx = list.findIndex((item) => item.id === normalized.id);
+  if (idx === -1) return [normalized, ...list];
+  const next = [...list];
+  next[idx] = { ...next[idx], ...normalized };
+  return next;
 }
 
 export function normalizeMessage(raw, conversationId) {

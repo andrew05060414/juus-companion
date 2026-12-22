@@ -1,6 +1,6 @@
 # 啾信 JUUs Companion PWA 前端
 
-> 创建日期：2026-12-18 ｜ 最后更新：2026-12-18 ｜ 版本：v0.5.1
+> 创建日期：2026-12-18 ｜ 最后更新：2026-12-22 ｜ 版本：v0.5.2
 
 本目录提供 `juus-companion` 的第一版正式 Web/PWA 客户端，采用原生 ES Module + CSS Custom Properties 构建，零构建工具、零第三方图片/音频资源进仓，满足 `tools/check_repository_guard.py` 开源守卫。
 
@@ -15,7 +15,8 @@
 - **左侧会话栏**：单聊 + 小群混合列表、未读红点、置顶「当班秘书舰」标识与快捷切换横幅、最后一条消息预览与时间、会话筛选。
 - **右侧聊天区**：顶部角色名与「对方正在输入…」动态态、短气泡流（按服务端 `delay_ms` 逐条弹出）、已读标记、引用回复、小群 `@提及` 选择器与成员快捷条、本会话消息搜索。
 - **头像安全加载**：优先请求服务端 `/avatars/<character_id>`（由服务端读取 gitignore 的 `data/avatars/`）；若用户未导入本地官图或加载失败，自动优雅降级为高辨识度舰娘阵营色首字母/徽章占位。
-- **设置与快捷操作**：切换「当班秘书舰」、新建 2~5 人小群、单会话清空与 JSON 导出、JUUs 浅色 / 港区深色双主题切换、自定义后端地址。
+- **秘书舰 L1/L2 确认卡片与排障模式**：当班秘书舰发起 L1 调度变更（含 `patch_config` 改前/改后 diff、`revision` 与 `request_id`）或已解锁的 L2 设备接管时，聊天区实时展示结构化确认卡片，支持「同意执行」「拒绝」以及 L2 强制勾选二次确认；设置页提供默认锁定的「排障模式（L2 高危设备接管）」开关。
+- **设置与快捷操作**：切换「当班秘书舰」、排障模式开关、新建 2~5 人小群、单会话清空与 JSON 导出、JUUs 浅色 / 港区深色双主题切换、自定义后端地址。
 
 ## 与 Stage 1 服务端接口对接
 
@@ -30,8 +31,9 @@
 | 切换当班秘书舰 | `PUT /api/v1/secretary` | `PUT /api/secretary`、`PUT /api/settings/secretary` |
 | 清空会话 / 标记已读 | `DELETE /api/v1/conversations/{id}/messages`、`POST /api/v1/conversations/{id}/read` | `DELETE /api/conversations/{id}/messages`、`POST /api/conversations/{id}/clear` |
 | 本地头像 | `GET /api/v1/characters/{id}/avatar` | `GET /avatars/{id}`（读取 gitignore 的 `data/avatars/`） |
+| 操作确认卡片 | `GET /api/v1/approvals`、`POST /api/v1/approvals/{id}/approve`、`POST /api/v1/approvals/{id}/reject` | `GET /api/approvals` 等 |
 
-SSE 事件约定：完整对齐 Stage 1 服务端（PX-3259），支持 `user_message`、`read`、`typing`（`is_typing`）、`bubble`（`typing_delay_ms` + `message`）、`turn_done` / `done`、`turn_cancelled` 与 `error`。
+SSE 事件约定：完整对齐服务端，支持 `user_message`、`read`、`typing`（`is_typing`）、`bubble`（`typing_delay_ms` + `message`）、`approval_requested`、`approval_updated`、`turn_done` / `done`、`turn_cancelled` 与 `error`。
 
 ## 本地运行与联调
 
