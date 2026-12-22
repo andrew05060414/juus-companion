@@ -106,6 +106,7 @@ def test_sync_and_ack_have_distinct_states(contract, document, message):
 
     page.validate(batch(queued))
     ack.validate(acknowledged)
+    assert not page.is_valid(batch(queued | {"target": "push-routing-id"}))
     assert not page.is_valid(batch(acknowledged))
     assert not page.is_valid(batch(queued | {"acknowledged_at": None}))
     assert not ack.is_valid(queued)

@@ -847,9 +847,10 @@ components:
         message_id: {$ref: '#/components/schemas/ResourceId'}
     Delivery:
       type: object
+      additionalProperties: false
       description: >-
         每个 (device_id, message_id) 对应唯一账本记录。通道推送尝试不改变
-        queued 状态；只有客户端确认持久化后才进入 acknowledged。
+        queued 状态；只有客户端确认持久化后才进入 acknowledged。仅公开账本字段。
       required: [id, device_id, message_id, status, created_at]
       properties:
         id: {$ref: '#/components/schemas/ResourceId'}

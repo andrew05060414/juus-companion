@@ -2,7 +2,7 @@
 
 [English Documentation](README_EN.md) ｜ [中文说明](README.md)
 
-> Created: 2026-09-27 ｜ Last Updated: 2026-11-27 ｜ Version: v0.3 (Native Chat Prototype Correction)
+> Created: 2026-09-27 ｜ Last Updated: 2026-12-04 ｜ Version: v0.4 (Status Freeze and Current Entry Sync)
 
 An AI-powered Azur Lane fan companion that **actively messages you**: each shipgirl acts as an independent conversation member. You can chat one-on-one or engage in small group chats mirroring in-game "JUUs" dynamics; they initiate messages according to their personalities, post on their JUUs social feed, and remind you of daily tasks with guaranteed notification delivery.
 
@@ -43,9 +43,9 @@ An AI-powered Azur Lane fan companion that **actively messages you**: each shipg
 
 | Directory | Module Description | License | Status |
 |---|---|:---:|:---:|
-| `server/` | Juus Brain service: persona registry, sessions, director, proactive scheduler, delivery ledger | AGPL-3.0 | Core contracts & API draft complete |
+| `server/` | Juus Brain service: persona registry, sessions, director, proactive scheduler, delivery ledger | AGPL-3.0 | Architecture direction set; API is the 0.2.2-draft contract and the skeleton is ready |
 | `pipeline/` | Persona pipeline foundation: registry, extraction, validation, and exporters | AGPL-3.0 | End-to-end tavern-card entrypoints frozen |
-| `deploy/` | Self-hosting templates: Docker Compose, environment templates, ntfy push server | AGPL-3.0 | Template ready |
+| `deploy/` | Self-hosting templates: Docker Compose, environment templates, ntfy push server | AGPL-3.0 | Templates and guide complete; images are still being built |
 | `adapters/` | External adapters: AstrBot integration, Chronicle personal memory connector | AGPL-3.0 | Planned |
 | `app-android/` | Android client (forked from [oneroomlife/blyy](https://github.com/oneroomlife/blyy)) | GPL-3.0 | Source audited, awaiting integration |
 | `pwa/` | Web / iOS PWA client | AGPL-3.0 | Planned |
@@ -70,13 +70,13 @@ cp .env.example .env
 
 Configure your local model gateway endpoint and API key in `.env`.
 
-### Try the three-character native chat prototype
+### Current entry: local three-character chat prototype
 
 ```powershell
 .\start-native-chat.ps1
 ```
 
-This local-only prototype covers Belfast, Enterprise, and Ulrich von Hutten. It verifies short mobile-message bubbles and dual-model comparison after the de-tavern correction. See [docs/native-chat-prototype.md](docs/native-chat-prototype.md).
+The current entry point is a local one-on-one chat prototype for Belfast, Enterprise, and Ulrich von Hutten. It verifies short mobile-message bubbles and dual-model comparison after the de-tavern correction. See [docs/native-chat-prototype.md](docs/native-chat-prototype.md).
 
 ### Verification & Quality Gates
 
@@ -115,7 +115,7 @@ uv run pytest tests/test_batch.py tests/test_e2e_pipeline.py tests/test_exporter
 
 ## Self-Hosting Deployment
 
-Refer to the complete deployment guide in [deploy/README.md](deploy/README.md):
+Refer to the complete deployment guide in [deploy/README.md](deploy/README.md). The `deploy/` directory is currently an M1 brain-service self-hosting template; the service images are still being built:
 
 ```sh
 cd deploy
