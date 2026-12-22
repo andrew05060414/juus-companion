@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from .bubbles import BubblePolicy, shape_reply
 from .director import RuleBasedGroupDirector, filter_group_bubbles
+from .game_status import NOT_ON_DUTY_NOTE, GameStatusReader
 from .gateway import AsyncModelGateway, GatewayError
 from .personas import PERSONA_BY_ID, CharacterPersona, build_direct_prompt, build_group_prompt
 from .schedule import ScheduleEngine, format_schedule_prompt_note
@@ -215,9 +216,11 @@ class ChatEngine:
         director: RuleBasedGroupDirector | None = None,
         schedule_engine: ScheduleEngine | None = None,
         event_hub: EventHub | None = None,
+        game_status: GameStatusReader | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.store = store
+        self.game_status = game_status
         self.gateway = gateway
         self.personas = dict(personas or PERSONA_BY_ID)
         self.schedule = schedule_engine or ScheduleEngine()
@@ -668,12 +671,20 @@ class ChatEngine:
                         status_snapshot = self.schedule.snapshot(
                             speaker.id, now, was_addressed=True
                         )
+                        status_note = format_schedule_prompt_note(status_snapshot)
+                        if self.game_status is not None:
+                            game_note = (
+                                await self.game_status.note()
+                                if speaker.id == secretary_id
+                                else NOT_ON_DUTY_NOTE
+                            )
+                            status_note = f"{status_note}\n\n{game_note}"
                         prompt_messages = build_direct_prompt(
                             speaker,
                             history=prompt_history,
                             pending_user_texts=batch_texts,
                             is_secretary=(speaker.id == secretary_id),
-                            status_note=format_schedule_prompt_note(status_snapshot),
+                            status_note=status_note,
                         )
                     else:
                         prompt_messages = build_group_prompt(

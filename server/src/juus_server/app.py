@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .chat_engine import ChatEngine, GroupSpeakerSelector, format_sse_event
 from .config import Settings
 from .director import RuleBasedGroupDirector
+from .game_status import AzurPilotStatusReader, GameStatusReader
 from .gateway import AsyncModelGateway, UnconfiguredGateway, build_gateway
 from .proactive import ProactiveEngine, ProactiveTrigger
 from .push import AsyncPushClient, DeliveryDispatcher, build_push_client
@@ -145,6 +146,7 @@ def create_app(
     director: RuleBasedGroupDirector | None = None,
     schedule_engine: ScheduleEngine | None = None,
     push_client: AsyncPushClient | None = None,
+    game_status: GameStatusReader | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Create a configured Juus Companion v0.5 FastAPI application."""
@@ -168,12 +170,19 @@ def create_app(
     runtime_director = director or RuleBasedGroupDirector(schedule_engine=runtime_schedule)
     runtime_push = push_client or build_push_client(runtime_settings)
     dispatcher = DeliveryDispatcher(store=runtime_store, push_client=runtime_push)
+    runtime_game_status = game_status
+    if runtime_game_status is None and runtime_settings.azurpilot_mcp_url:
+        runtime_game_status = AzurPilotStatusReader(
+            url=runtime_settings.azurpilot_mcp_url,
+            instance=runtime_settings.azurpilot_instance,
+        )
     engine = ChatEngine(
         store=runtime_store,
         gateway=runtime_gateway,
         speaker_selector=speaker_selector,
         director=runtime_director,
         schedule_engine=runtime_schedule,
+        game_status=runtime_game_status,
         clock=runtime_clock,
     )
     proactive_engine = ProactiveEngine(

@@ -109,6 +109,8 @@ class Settings:
     ntfy_topic: str = ""
     ntfy_token: str = ""
     ntfy_timeout_seconds: float = 10.0
+    azurpilot_mcp_url: str = ""
+    azurpilot_instance: str = "alas"
 
     @property
     def gateway_configured(self) -> bool:
@@ -216,4 +218,6 @@ class Settings:
             ntfy_timeout_seconds=_parse_float(
                 values, "JUUS_NTFY_TIMEOUT_SECONDS", 10.0, minimum=0.1
             ),
+            azurpilot_mcp_url=_usable_value(values.get("JUUS_AZURPILOT_MCP_URL", "")),
+            azurpilot_instance=values.get("JUUS_AZURPILOT_INSTANCE", "").strip() or "alas",
         )
