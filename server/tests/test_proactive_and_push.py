@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from juus_server.app import create_app
 from juus_server.chat_engine import EventHub
@@ -23,7 +24,7 @@ from juus_server.proactive import (
 )
 from juus_server.push import DeliveryDispatcher, NtfyPushClient, PushPayload
 from juus_server.schedule import ScheduleEngine
-from juus_server.store import JuusStore
+from juus_server.store import JuusStore, StoreError
 from test_chat_engine_and_api import RecordingFakeGateway, asgi_client
 
 
@@ -403,5 +404,42 @@ def test_ntfy_client_refuses_redirects_and_ledger_cursor_catchup_ack_persists_ac
             final_sync = (await client2.get("/api/v1/deliveries?device_id=fold7")).json()
             assert final_sync["items"] == []
             assert final_sync["pending_count"] == 0
+
+    asyncio.run(scenario())
+
+
+def test_proactive_trigger_rejects_conversation_the_character_is_not_in(tmp_path: Path) -> None:
+    """A ship can only message first in chats she belongs to."""
+    store = JuusStore((tmp_path / "membership.sqlite3").as_posix())
+    gateway = RecordingFakeGateway()
+    dispatcher = DeliveryDispatcher(
+        store=store, push_client=NtfyPushClient(base_url="", topic="", token="")
+    )
+    now = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+    engine = ProactiveEngine(
+        store=store,
+        gateway=gateway,
+        schedule_engine=ScheduleEngine(seed_salt="juus-v0.5", tz_name="UTC"),
+        dispatcher=dispatcher,
+        event_hub=EventHub(),
+        clock=lambda: now,
+    )
+    group = store.create_group_conversation(title="小群", character_ids=["enterprise", "ulrich"])
+
+    async def scenario() -> None:
+        try:
+            state_before = store.get_proactive_state("belfast")
+            for conversation_id in ("dm:enterprise", group["id"]):
+                with pytest.raises(StoreError):
+                    await engine.trigger(
+                        ProactiveTrigger(
+                            "belfast", "weather_change", "降温了", conversation_id=conversation_id
+                        )
+                    )
+                assert store.get_recent_messages(conversation_id, limit=10) == []
+            assert store.get_proactive_state("belfast") == state_before
+        finally:
+            await dispatcher.aclose()
+            store.close()
 
     asyncio.run(scenario())

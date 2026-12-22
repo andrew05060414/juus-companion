@@ -24,7 +24,7 @@ from .gateway import AsyncModelGateway
 from .personas import PERSONA_BY_ID, CharacterPersona
 from .push import DeliveryDispatcher, PushResult
 from .schedule import CharacterStatusSnapshot, ScheduleEngine, format_schedule_prompt_note
-from .store import VALID_PROACTIVE_REASONS, JuusStore, NotFoundError
+from .store import VALID_PROACTIVE_REASONS, JuusStore, NotFoundError, StoreError
 
 MAX_CONSECUTIVE_UNANSWERED = 4
 
@@ -302,6 +302,8 @@ class ProactiveEngine:
         conv = self.store.get_conversation(conversation_id)
         if conv is None:
             raise NotFoundError(f"unknown conversation: {conversation_id}")
+        if persona.id not in conv["character_ids"]:
+            raise StoreError(f"{persona.id} is not a member of {conversation_id}")
 
         config = self.store.get_proactive_config(persona.id)
         state = self.store.get_proactive_state(persona.id)
