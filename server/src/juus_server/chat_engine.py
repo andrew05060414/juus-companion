@@ -266,7 +266,9 @@ class ChatEngine:
                 limit=8,
             )
         except Exception:
-            logger.warning("Read-only memory provider failed; continuing without memory note", exc_info=True)
+            logger.warning(
+                "Read-only memory provider failed; continuing without memory note", exc_info=True
+            )
             return None
         filtered = filter_memories_for_context(
             items,

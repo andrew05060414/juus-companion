@@ -49,6 +49,8 @@ class AzurPilotToolSpec:
     tier: ToolTier
     label: str
     requires_instance: bool = True
+    accepts_request_id: bool = False
+    accepts_revision: bool = False
     requires_dry_run_preview: bool = False
     uses_device_lease: bool = False
     auto_acquire_lease: bool = False
@@ -56,27 +58,69 @@ class AzurPilotToolSpec:
 
 AZURPILOT_TOOL_SPECS: tuple[AzurPilotToolSpec, ...] = (
     # L0: Read-only inspection (10 tools)
-    AzurPilotToolSpec("azurpilot_list_instances", "list_instances", "L0", "查看实例列表", requires_instance=False),
+    AzurPilotToolSpec(
+        "azurpilot_list_instances", "list_instances", "L0", "查看实例列表", requires_instance=False
+    ),
     AzurPilotToolSpec("azurpilot_get_context", "get_context", "L0", "读取挂机上下文"),
-    AzurPilotToolSpec("azurpilot_search_tasks", "search_tasks", "L0", "搜索任务"),
-    AzurPilotToolSpec("azurpilot_get_task_schema", "get_task_schema", "L0", "读取任务配置结构"),
+    AzurPilotToolSpec(
+        "azurpilot_search_tasks", "search_tasks", "L0", "搜索任务", requires_instance=False
+    ),
+    AzurPilotToolSpec(
+        "azurpilot_get_task_schema",
+        "get_task_schema",
+        "L0",
+        "读取任务配置结构",
+        requires_instance=False,
+    ),
     AzurPilotToolSpec("azurpilot_get_config", "get_config", "L0", "读取挂机配置"),
     AzurPilotToolSpec("azurpilot_get_logs", "get_logs", "L0", "查看运行日志"),
     AzurPilotToolSpec("azurpilot_get_statistics", "get_statistics", "L0", "查看掉落与资源统计"),
-    AzurPilotToolSpec("azurpilot_get_statistics_schema", "get_statistics_schema", "L0", "读取统计结构", requires_instance=False),
+    AzurPilotToolSpec(
+        "azurpilot_get_statistics_schema",
+        "get_statistics_schema",
+        "L0",
+        "读取统计结构",
+        requires_instance=False,
+    ),
     AzurPilotToolSpec("azurpilot_observe_device", "observe_device", "L0", "观察设备画面状态"),
-    AzurPilotToolSpec("azurpilot_get_operation", "get_operation", "L0", "查询操作执行状态", requires_instance=False),
+    AzurPilotToolSpec(
+        "azurpilot_get_operation",
+        "get_operation",
+        "L0",
+        "查询操作执行状态",
+        requires_instance=False,
+    ),
     # L1: Gentle scheduling (4 tools — mandatory confirmation card)
     AzurPilotToolSpec(
         "azurpilot_patch_config",
         "patch_config",
         "L1",
         "修改挂机配置",
+        accepts_request_id=True,
+        accepts_revision=True,
         requires_dry_run_preview=True,
     ),
-    AzurPilotToolSpec("azurpilot_set_task_schedule", "set_task_schedule", "L1", "调整任务排期"),
-    AzurPilotToolSpec("azurpilot_start_instance", "start_instance", "L1", "启动挂机实例"),
-    AzurPilotToolSpec("azurpilot_stop_instance", "stop_instance", "L1", "停止挂机实例"),
+    AzurPilotToolSpec(
+        "azurpilot_set_task_schedule",
+        "set_task_schedule",
+        "L1",
+        "调整任务排期",
+        accepts_request_id=True,
+    ),
+    AzurPilotToolSpec(
+        "azurpilot_start_instance",
+        "start_instance",
+        "L1",
+        "启动挂机实例",
+        accepts_request_id=True,
+    ),
+    AzurPilotToolSpec(
+        "azurpilot_stop_instance",
+        "stop_instance",
+        "L1",
+        "停止挂机实例",
+        accepts_request_id=True,
+    ),
     # L2: High-risk / device control (11 tools — locked by default)
     AzurPilotToolSpec(
         "azurpilot_acquire_device_control",
@@ -142,14 +186,27 @@ AZURPILOT_TOOL_SPECS: tuple[AzurPilotToolSpec, ...] = (
         uses_device_lease=False,
         auto_acquire_lease=False,
     ),
-    AzurPilotToolSpec("azurpilot_restart_emulator", "restart_emulator", "L2", "重启模拟器"),
-    AzurPilotToolSpec("azurpilot_restart_adb", "restart_adb", "L2", "重启 ADB 服务"),
+    AzurPilotToolSpec(
+        "azurpilot_restart_emulator",
+        "restart_emulator",
+        "L2",
+        "重启模拟器",
+        accepts_request_id=True,
+    ),
+    AzurPilotToolSpec(
+        "azurpilot_restart_adb",
+        "restart_adb",
+        "L2",
+        "重启 ADB 服务",
+        accepts_request_id=True,
+    ),
     AzurPilotToolSpec(
         "azurpilot_update_application",
         "update_application",
         "L2",
         "更新 AzurPilot 程序",
         requires_instance=False,
+        accepts_request_id=True,
     ),
 )
 
@@ -266,7 +323,9 @@ def _extract_diff_entries(dry_run_payload: Mapping[str, Any]) -> list[dict[str, 
             return entries
     elif isinstance(raw_diff, Mapping):
         for key, value in raw_diff.items():
-            if isinstance(value, Mapping) and ("before" in value or "after" in value or "old" in value or "new" in value):
+            if isinstance(value, Mapping) and (
+                "before" in value or "after" in value or "old" in value or "new" in value
+            ):
                 entries.append(
                     {
                         "path": str(key),
@@ -534,7 +593,9 @@ class AzurPilotSecurityGate:
             requires_double_confirm=(spec.tier == "L2"),
             created_at=self._clock().astimezone(timezone.utc).isoformat(),
         )
-        self._publish("approval_requested", {"conversation_id": conversation_id, "approval": approval})
+        self._publish(
+            "approval_requested", {"conversation_id": conversation_id, "approval": approval}
+        )
         return GateDecision(
             status="pending_approval",
             tool_name=spec.name,
@@ -582,8 +643,9 @@ class AzurPilotSecurityGate:
         exec_args = dict(card["arguments"])
         if spec.requires_instance and not exec_args.get("instance"):
             exec_args["instance"] = self.mcp_client.default_instance
-        exec_args["request_id"] = card["request_id"]
-        if card.get("revision"):
+        if spec.accepts_request_id:
+            exec_args["request_id"] = card["request_id"]
+        if spec.accepts_revision and card.get("revision"):
             exec_args["revision"] = card["revision"]
         if spec.requires_dry_run_preview:
             exec_args["dry_run"] = False
@@ -592,16 +654,14 @@ class AzurPilotSecurityGate:
         lease_id: str | None = str(exec_args["lease_id"]) if exec_args.get("lease_id") else None
         lease_acquired_here = False
         lease_released = False
+        release_attempted = False
         instance_name = str(exec_args.get("instance") or self.mcp_client.default_instance)
 
         try:
             if spec.uses_device_lease and spec.auto_acquire_lease and not lease_id:
                 acquire_res = await self.mcp_client.call_tool(
                     "azurpilot_acquire_device_control",
-                    {
-                        "instance": instance_name,
-                        "request_id": f"{card['request_id']}:acquire",
-                    },
+                    {"instance": instance_name},
                 )
                 lease_acquired_here = True
                 if isinstance(acquire_res, Mapping) and acquire_res.get("lease_id"):
@@ -615,10 +675,10 @@ class AzurPilotSecurityGate:
                     lease_id = str(raw_result["lease_id"])
         except Exception as exc:
             if spec.uses_device_lease and (lease_acquired_here or lease_id):
+                release_attempted = True
                 lease_released = await self._release_lease_safely(
                     instance=instance_name,
                     lease_id=lease_id,
-                    request_id=f"{card['request_id']}:release",
                 )
             failed_card = self.store.update_mcp_approval_status(
                 approval_id,
@@ -634,14 +694,20 @@ class AzurPilotSecurityGate:
             )
             raise AzurPilotMcpCallError(str(exc)) from exc
         finally:
-            if spec.uses_device_lease and (lease_acquired_here or lease_id) and not lease_released:
+            if (
+                spec.uses_device_lease
+                and (lease_acquired_here or lease_id)
+                and not lease_released
+                and not release_attempted
+            ):
                 lease_released = await self._release_lease_safely(
                     instance=instance_name,
                     lease_id=lease_id,
-                    request_id=f"{card['request_id']}:release",
                 )
 
-        result_payload = dict(raw_result) if isinstance(raw_result, Mapping) else {"result": raw_result}
+        result_payload = (
+            dict(raw_result) if isinstance(raw_result, Mapping) else {"result": raw_result}
+        )
         if spec.uses_device_lease:
             result_payload["lease_released"] = lease_released
 
@@ -683,12 +749,11 @@ class AzurPilotSecurityGate:
         )
         return updated
 
-    async def _release_lease_safely(
-        self, *, instance: str, lease_id: str | None, request_id: str
-    ) -> bool:
-        payload: dict[str, Any] = {"instance": instance, "request_id": request_id}
-        if lease_id:
-            payload["lease_id"] = lease_id
+    async def _release_lease_safely(self, *, instance: str, lease_id: str | None) -> bool:
+        if not lease_id:
+            logger.warning("Cannot auto-release AzurPilot device lease without lease_id")
+            return False
+        payload: dict[str, Any] = {"instance": instance, "lease_id": lease_id}
         try:
             await self.mcp_client.call_tool("azurpilot_release_device_control", payload)
             return True
@@ -789,7 +854,9 @@ class AzurPilotPatrolInspector:
                 )
             )
 
-        resources = context.get("resources") if isinstance(context.get("resources"), Mapping) else {}
+        resources = (
+            context.get("resources") if isinstance(context.get("resources"), Mapping) else {}
+        )
         oil_entry = resources.get("Oil") if isinstance(resources, Mapping) else None
         if isinstance(oil_entry, Mapping) and oil_entry.get("value") is not None:
             oil_val = int(oil_entry["value"])
@@ -874,7 +941,9 @@ class AzurPilotPatrolInspector:
             self._last_alert_fingerprint = combined_fp
             self._last_alert_at = current
         else:
-            report.suppressed_reason = proactive_result.decision.block_reason or proactive_result.status
+            report.suppressed_reason = (
+                proactive_result.decision.block_reason or proactive_result.status
+            )
         return report
 
     def start(self) -> None:

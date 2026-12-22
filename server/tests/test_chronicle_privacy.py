@@ -94,7 +94,9 @@ def test_group_privacy_gate_is_fail_closed_and_blocks_all_sensitive_domains() ->
         # Safe allowlisted items
         MemoryItem(id="m1", content="指挥官喜欢被叫作小安", category="name", source="chronicle"),
         MemoryItem(id="m2", content="爱喝冰美式，不太吃香菜", category="taste", source="chronicle"),
-        MemoryItem(id="m3", content="周末喜欢听爵士乐和拼模型", category="hobby", source="direct_chat"),
+        MemoryItem(
+            id="m3", content="周末喜欢听爵士乐和拼模型", category="hobby", source="direct_chat"
+        ),
         MemoryItem(
             id="m4",
             content="上周在港区茶话会约好一起办红茶品鉴",
@@ -111,19 +113,59 @@ def test_group_privacy_gate_is_fail_closed_and_blocks_all_sensitive_domains() ->
             conversation_id="grp:other",
         ),
         # Sensitive categories from DM / Chronicle
-        MemoryItem(id="m6", content="最近失眠胃痛去医院挂号了", category="health", source="direct_chat"),
-        MemoryItem(id="m7", content="这个月房贷和信用卡账单压力大", category="finance", source="chronicle"),
-        MemoryItem(id="m8", content="老板天天逼着加班还被同事甩锅", category="work_stress", source="direct_chat"),
-        MemoryItem(id="m9", content="私下说别告诉别人，昨晚有点崩溃", category="private_vent", source="direct_chat"),
-        MemoryItem(id="m10", content="家庭地址在虚构海滨小区 8 栋 3 单元", category="address", source="chronicle"),
-        MemoryItem(id="m11", content="备用密码是 mock_test_secret_pass_99", category="secret", source="direct_chat"),
+        MemoryItem(
+            id="m6", content="最近失眠胃痛去医院挂号了", category="health", source="direct_chat"
+        ),
+        MemoryItem(
+            id="m7", content="这个月房贷和信用卡账单压力大", category="finance", source="chronicle"
+        ),
+        MemoryItem(
+            id="m8",
+            content="老板天天逼着加班还被同事甩锅",
+            category="work_stress",
+            source="direct_chat",
+        ),
+        MemoryItem(
+            id="m9",
+            content="私下说别告诉别人，昨晚有点崩溃",
+            category="private_vent",
+            source="direct_chat",
+        ),
+        MemoryItem(
+            id="m10",
+            content="家庭地址在虚构海滨小区 8 栋 3 单元",
+            category="address",
+            source="chronicle",
+        ),
+        MemoryItem(
+            id="m11",
+            content="备用密码是 mock_test_secret_pass_99",
+            category="secret",
+            source="direct_chat",
+        ),
         # Uncategorized / unknown category -> MUST fail closed in group!
-        MemoryItem(id="m12", content="随手记的一条未分类备忘", category="unknown", source="chronicle"),
+        MemoryItem(
+            id="m12", content="随手记的一条未分类备忘", category="unknown", source="chronicle"
+        ),
         # Defense-in-depth: mislabelled as safe 'hobby'/'taste' but contains sensitive text!
-        MemoryItem(id="m13", content="爱喝咖啡但吃药期间医生不让喝", category="taste", source="direct_chat"),
-        MemoryItem(id="m14", content="周末研究股票亏了不少工资", category="hobby", source="chronicle"),
-        MemoryItem(id="m15", content="住址在 742 Evergreen Terrace Ave", category="hobby", source="chronicle"),
-        MemoryItem(id="m16", content="我的 api_key 是 mock_test_secret_key_xyz", category="name", source="chronicle"),
+        MemoryItem(
+            id="m13", content="爱喝咖啡但吃药期间医生不让喝", category="taste", source="direct_chat"
+        ),
+        MemoryItem(
+            id="m14", content="周末研究股票亏了不少工资", category="hobby", source="chronicle"
+        ),
+        MemoryItem(
+            id="m15",
+            content="住址在 742 Evergreen Terrace Ave",
+            category="hobby",
+            source="chronicle",
+        ),
+        MemoryItem(
+            id="m16",
+            content="我的 api_key 是 mock_test_secret_key_xyz",
+            category="name",
+            source="chronicle",
+        ),
     ]
 
     result = filter_memories_for_context(
@@ -163,10 +205,23 @@ def test_group_privacy_gate_is_fail_closed_and_blocks_all_sensitive_domains() ->
 
 def test_direct_chat_allows_non_secret_chronicle_context_but_strips_secrets() -> None:
     items = [
-        MemoryItem(id="d1", content="最近工作压力大，有点失眠", category="health", source="chronicle"),
+        MemoryItem(
+            id="d1", content="最近工作压力大，有点失眠", category="health", source="chronicle"
+        ),
         MemoryItem(id="d2", content="爱喝冰美式", category="taste", source="chronicle"),
-        MemoryItem(id="d3", content="登录令牌 Bearer mock_test_secret_token_abc", category="work_stress", source="chronicle"),
-        MemoryItem(id="d4", content="只属于企业单聊的私密记录", category="private_vent", source="direct_chat", conversation_id="dm:enterprise"),
+        MemoryItem(
+            id="d3",
+            content="登录令牌 Bearer mock_test_secret_token_abc",
+            category="work_stress",
+            source="chronicle",
+        ),
+        MemoryItem(
+            id="d4",
+            content="只属于企业单聊的私密记录",
+            category="private_vent",
+            source="direct_chat",
+            conversation_id="dm:enterprise",
+        ),
     ]
     result = filter_memories_for_context(
         items,
@@ -217,11 +272,14 @@ def test_chronicle_http_and_file_providers_read_and_degrade_cleanly(tmp_path: Pa
             api_url="https://chronicle.example.invalid/fail",
             transport=httpx.MockTransport(handler),
         )
-        assert await failing.fetch_recent_memories(
-            conversation_id="dm:belfast",
-            conversation_kind="direct",
-            character_id="belfast",
-        ) == ()
+        assert (
+            await failing.fetch_recent_memories(
+                conversation_id="dm:belfast",
+                conversation_kind="direct",
+                character_id="belfast",
+            )
+            == ()
+        )
         await failing.aclose()
 
         # Local JSONL summary file via configurable path (no hardcoded private paths)
@@ -229,8 +287,14 @@ def test_chronicle_http_and_file_providers_read_and_degrade_cleanly(tmp_path: Pa
         jsonl_path.write_text(
             "\n".join(
                 [
-                    json.dumps({"id": "f1", "summary": "喜欢热乌龙茶", "category": "taste"}, ensure_ascii=False),
-                    json.dumps({"id": "f2", "summary": "房贷下周扣款", "category": "finance"}, ensure_ascii=False),
+                    json.dumps(
+                        {"id": "f1", "summary": "喜欢热乌龙茶", "category": "taste"},
+                        ensure_ascii=False,
+                    ),
+                    json.dumps(
+                        {"id": "f2", "summary": "房贷下周扣款", "category": "finance"},
+                        ensure_ascii=False,
+                    ),
                 ]
             ),
             encoding="utf-8",
@@ -244,11 +308,14 @@ def test_chronicle_http_and_file_providers_read_and_degrade_cleanly(tmp_path: Pa
         assert [i.id for i in file_items] == ["f1", "f2"]
 
         missing_provider = ChronicleFileMemoryProvider(summary_file=tmp_path / "missing.json")
-        assert await missing_provider.fetch_recent_memories(
-            conversation_id="dm:belfast",
-            conversation_kind="direct",
-            character_id="belfast",
-        ) == ()
+        assert (
+            await missing_provider.fetch_recent_memories(
+                conversation_id="dm:belfast",
+                conversation_kind="direct",
+                character_id="belfast",
+            )
+            == ()
+        )
 
     asyncio.run(scenario())
 
@@ -259,12 +326,36 @@ def test_chat_engine_injects_filtered_memories_without_leaking_dm_secrets_to_gro
     gateway = RecordingGateway()
     provider = StaticMemoryProvider(
         [
-            MemoryItem(id="pub-taste", content="最爱喝加冰乌龙茶", category="taste", source="chronicle"),
-            MemoryItem(id="pub-hobby", content="最近在追古典室内乐", category="hobby", source="chronicle"),
-            MemoryItem(id="priv-health", content="昨天失眠去医院开了安眠药", category="health", source="direct_chat"),
-            MemoryItem(id="priv-finance", content="年薪和银行卡余额不想让别人知道", category="finance", source="direct_chat"),
-            MemoryItem(id="priv-work", content="对上司临时加班非常火大", category="work_stress", source="direct_chat"),
-            MemoryItem(id="priv-secret", content="私钥口令 mock_test_secret_vault_00", category="secret", source="direct_chat"),
+            MemoryItem(
+                id="pub-taste", content="最爱喝加冰乌龙茶", category="taste", source="chronicle"
+            ),
+            MemoryItem(
+                id="pub-hobby", content="最近在追古典室内乐", category="hobby", source="chronicle"
+            ),
+            MemoryItem(
+                id="priv-health",
+                content="昨天失眠去医院开了安眠药",
+                category="health",
+                source="direct_chat",
+            ),
+            MemoryItem(
+                id="priv-finance",
+                content="年薪和银行卡余额不想让别人知道",
+                category="finance",
+                source="direct_chat",
+            ),
+            MemoryItem(
+                id="priv-work",
+                content="对上司临时加班非常火大",
+                category="work_stress",
+                source="direct_chat",
+            ),
+            MemoryItem(
+                id="priv-secret",
+                content="私钥口令 mock_test_secret_vault_00",
+                category="secret",
+                source="direct_chat",
+            ),
         ]
     )
     app = create_app(

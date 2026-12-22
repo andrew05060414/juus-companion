@@ -1808,7 +1808,9 @@ class JuusStore:
                     (
                         status,
                         decision_note,
-                        json.dumps(dict(result), ensure_ascii=False) if result is not None else None,
+                        json.dumps(dict(result), ensure_ascii=False)
+                        if result is not None
+                        else None,
                         error_text,
                         now,
                         now,

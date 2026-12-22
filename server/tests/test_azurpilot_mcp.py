@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import jsonschema
+import pytest
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -22,11 +24,14 @@ from juus_server.azurpilot import (
     L0_TOOL_NAMES,
     L1_TOOL_NAMES,
     L2_TOOL_NAMES,
+    AzurPilotMcpCallError,
     AzurPilotMcpClient,
+    AzurPilotSecurityGate,
     resolve_tool_spec,
 )
 from juus_server.config import Settings
 from juus_server.push import PushResult
+from juus_server.store import JuusStore
 
 MOCK_MCP_TOKEN = "mock_test_secret_azurpilot_token_01"
 
@@ -173,7 +178,9 @@ def _build_mock_mcp_server(*, required_token: str = MOCK_MCP_TOKEN) -> tuple[Any
         return {"task": task, "fields": ["Campaign.Name"]}
 
     @mcp.tool()
-    def azurpilot_get_config(instance: str = "alas", keys: list[str] | None = None) -> dict[str, Any]:
+    def azurpilot_get_config(
+        instance: str = "alas", keys: list[str] | None = None
+    ) -> dict[str, Any]:
         _record("azurpilot_get_config", {"instance": instance, "keys": keys})
         return {"revision": state["revision"], "config": dict(state["config"])}
 
@@ -259,13 +266,17 @@ def _build_mock_mcp_server(*, required_token: str = MOCK_MCP_TOKEN) -> tuple[Any
         return {"task": task, "enabled": enabled, "request_id": request_id}
 
     @mcp.tool()
-    def azurpilot_start_instance(instance: str = "alas", request_id: str | None = None) -> dict[str, Any]:
+    def azurpilot_start_instance(
+        instance: str = "alas", request_id: str | None = None
+    ) -> dict[str, Any]:
         _record("azurpilot_start_instance", {"instance": instance, "request_id": request_id})
         state["context"]["instance_status"] = "running"
         return {"instance": instance, "status": "running", "request_id": request_id}
 
     @mcp.tool()
-    def azurpilot_stop_instance(instance: str = "alas", request_id: str | None = None) -> dict[str, Any]:
+    def azurpilot_stop_instance(
+        instance: str = "alas", request_id: str | None = None
+    ) -> dict[str, Any]:
         _record("azurpilot_stop_instance", {"instance": instance, "request_id": request_id})
         state["context"]["instance_status"] = "stopped"
         return {"instance": instance, "status": "stopped", "request_id": request_id}
@@ -275,7 +286,9 @@ def _build_mock_mcp_server(*, required_token: str = MOCK_MCP_TOKEN) -> tuple[Any
     def azurpilot_acquire_device_control(
         instance: str = "alas", request_id: str | None = None
     ) -> dict[str, Any]:
-        _record("azurpilot_acquire_device_control", {"instance": instance, "request_id": request_id})
+        _record(
+            "azurpilot_acquire_device_control", {"instance": instance, "request_id": request_id}
+        )
         lease_id = f"lease-{len(state['calls'])}"
         state["active_leases"].add(lease_id)
         return {"lease_id": lease_id, "instance": instance}
@@ -319,7 +332,12 @@ def _build_mock_mcp_server(*, required_token: str = MOCK_MCP_TOKEN) -> tuple[Any
     ) -> dict[str, Any]:
         _record(
             "azurpilot_adb_shell",
-            {"instance": instance, "command": command, "lease_id": lease_id, "request_id": request_id},
+            {
+                "instance": instance,
+                "command": command,
+                "lease_id": lease_id,
+                "request_id": request_id,
+            },
         )
         if state["fail_tool"] == "azurpilot_adb_shell":
             raise RuntimeError("simulated adb shell failure")
@@ -335,6 +353,7 @@ def _build_mock_mcp_server(*, required_token: str = MOCK_MCP_TOKEN) -> tuple[Any
     sse_app = mcp.sse_app()
 
     if required_token:
+
         class _BearerAuthMiddleware(BaseHTTPMiddleware):
             async def dispatch(self, request: Any, call_next: Any) -> Any:
                 auth = request.headers.get("authorization", "")
@@ -478,7 +497,9 @@ def test_mock_mcp_l0_pass_l1_approval_and_reject_rollback_and_l2_lock_and_lease(
             assert card["diff"] == [{"path": "Campaign.Name", "before": "12-4", "after": "13-4"}]
             # Live config must remain unchanged until commander approves!
             assert mcp_state["config"]["Campaign.Name"] == "12-4"
-            patch_calls_before = [c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"]
+            patch_calls_before = [
+                c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"
+            ]
             assert len(patch_calls_before) == 1
             assert patch_calls_before[0]["args"]["dry_run"] is True
 
@@ -490,7 +511,9 @@ def test_mock_mcp_l0_pass_l1_approval_and_reject_rollback_and_l2_lock_and_lease(
             assert approved["result"]["applied"] is True
             assert approved["result"]["request_id"] == card["request_id"]
             assert mcp_state["config"]["Campaign.Name"] == "13-4"
-            patch_calls_after = [c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"]
+            patch_calls_after = [
+                c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"
+            ]
             assert len(patch_calls_after) == 2
             assert patch_calls_after[1]["args"]["dry_run"] is False
             assert patch_calls_after[1]["args"]["revision"] == "rev-42"
@@ -499,7 +522,9 @@ def test_mock_mcp_l0_pass_l1_approval_and_reject_rollback_and_l2_lock_and_lease(
             # Re-approving is idempotent (no duplicate MCP call!)
             replay = await client.post(f"/api/v1/approvals/{card['id']}/approve", json={})
             assert replay.status_code == 200
-            assert len([c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"]) == 2
+            assert (
+                len([c for c in mcp_state["calls"] if c["tool"] == "azurpilot_patch_config"]) == 2
+            )
 
             # 3. L1 reject rolls back cleanly and NEVER executes real stop_instance
             stop_prop = await client.post(
@@ -854,3 +879,178 @@ def test_mcp_client_rejects_missing_auth_token_cleanly() -> None:
         assert res["instances"][0]["name"] == "alas"
 
     asyncio.run(_run_with_mock_mcp(scenario))
+
+
+def test_mcp_calls_match_real_azurpilot_input_schema_snapshot(tmp_path: Path) -> None:
+    """Validate every gate-emitted call against AzurPilot's real 25-tool input schemas.
+
+    Snapshot fixture source: ``AzurPilot/module/mcp/registry.py``
+    @ ``187d5d67e2b3e0ddb811042eb7d753c0734106cc`` (descriptions stripped).
+    """
+    schema_path = Path(__file__).parent / "fixtures" / "azurpilot_input_schemas.json"
+    schemas: dict[str, dict[str, Any]] = json.loads(schema_path.read_text(encoding="utf-8"))
+    assert len(schemas) == 25
+    assert set(schemas) == {spec.name for spec in AZURPILOT_TOOL_SPECS}
+
+    # Verify spec flags stay aligned with the real input schemas.
+    for spec in AZURPILOT_TOOL_SPECS:
+        schema = schemas[spec.name]
+        props = schema.get("properties", {})
+        required = set(schema.get("required", []))
+        assert spec.accepts_request_id is ("request_id" in props), spec.name
+        assert spec.accepts_revision is ("revision" in props), spec.name
+        if "instance" in required:
+            assert spec.requires_instance is True, spec.name
+        elif "instance" not in props:
+            assert spec.requires_instance is False, spec.name
+
+    sample_revision = "a" * 64
+    sample_lease = "b" * 32
+    sample_op = "c" * 32
+
+    class _SchemaValidatingMockClient:
+        default_instance = "alas"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+            self.active_leases: set[str] = set()
+            self.fail_tool: str | None = None
+
+        async def call_tool(
+            self, tool_name: str, arguments: Mapping[str, Any] | None = None
+        ) -> dict[str, Any]:
+            payload = dict(arguments or {})
+            jsonschema.validate(instance=payload, schema=schemas[tool_name])
+            self.calls.append((tool_name, payload))
+            if self.fail_tool == tool_name:
+                raise RuntimeError(f"simulated failure in {tool_name}")
+            if tool_name == "azurpilot_patch_config":
+                return {
+                    "dry_run": bool(payload.get("dry_run")),
+                    "revision": sample_revision,
+                    "changes": [
+                        {"path": "Campaign.Name", "before": "12-4", "after": "13-4"},
+                    ],
+                }
+            if tool_name == "azurpilot_acquire_device_control":
+                self.active_leases.add(sample_lease)
+                return {"instance": payload["instance"], "lease_id": sample_lease}
+            if tool_name == "azurpilot_release_device_control":
+                self.active_leases.discard(payload["lease_id"])
+                return {
+                    "instance": payload["instance"],
+                    "lease_id": payload["lease_id"],
+                    "released": True,
+                }
+            return {"status": "success"}
+
+    async def scenario() -> None:
+        store = JuusStore(str(tmp_path / "schema_contract.sqlite3"))
+        try:
+            store.set_secretary_state("belfast")
+            store.update_settings({"troubleshooting_mode": True})
+            mock = _SchemaValidatingMockClient()
+            gate = AzurPilotSecurityGate(store=store, mcp_client=mock)
+
+            # L0: all 10 read-only tools (search_tasks & get_task_schema must NOT receive instance)
+            l0_invocations: list[tuple[str, dict[str, Any]]] = [
+                ("azurpilot_list_instances", {}),
+                ("azurpilot_get_context", {}),
+                ("azurpilot_search_tasks", {"query": "Commission"}),
+                ("azurpilot_get_task_schema", {"task": "Commission"}),
+                ("azurpilot_get_config", {"task": "Commission"}),
+                ("azurpilot_get_logs", {"limit": 10}),
+                ("azurpilot_get_statistics", {"category": "overview"}),
+                ("azurpilot_get_statistics_schema", {}),
+                ("azurpilot_observe_device", {}),
+                ("azurpilot_get_operation", {"operation_id": sample_op}),
+            ]
+            for tool_name, args in l0_invocations:
+                decision = await gate.invoke(
+                    conversation_id="dm:belfast",
+                    character_id="belfast",
+                    tool_name=tool_name,
+                    arguments=args,
+                )
+                assert decision.status == "executed"
+
+            called_args = dict(mock.calls)
+            assert "instance" not in called_args["azurpilot_search_tasks"]
+            assert "instance" not in called_args["azurpilot_get_task_schema"]
+
+            # L1: all 4 scheduling tools
+            l1_invocations: list[tuple[str, dict[str, Any]]] = [
+                (
+                    "azurpilot_patch_config",
+                    {
+                        "revision": sample_revision,
+                        "changes": [{"path": "Campaign.Name", "value": "13-4"}],
+                    },
+                ),
+                ("azurpilot_set_task_schedule", {"task": "Commission", "enabled": True}),
+                ("azurpilot_start_instance", {}),
+                ("azurpilot_stop_instance", {}),
+            ]
+            for tool_name, args in l1_invocations:
+                decision = await gate.invoke(
+                    conversation_id="dm:belfast",
+                    character_id="belfast",
+                    tool_name=tool_name,
+                    arguments=args,
+                )
+                assert decision.status == "pending_approval"
+                assert decision.approval is not None
+                executed = await gate.approve(decision.approval["id"])
+                assert executed["status"] == "executed"
+
+            # L2: all 11 device-control / high-risk tools
+            l2_invocations: list[tuple[str, dict[str, Any]]] = [
+                ("azurpilot_acquire_device_control", {}),
+                ("azurpilot_click", {"x": 100, "y": 200}),
+                ("azurpilot_swipe", {"x1": 100, "y1": 200, "x2": 300, "y2": 400}),
+                ("azurpilot_long_press", {"x": 100, "y": 200}),
+                ("azurpilot_input_text", {"text": "1234"}),
+                ("azurpilot_press_key", {"key": "BACK"}),
+                ("azurpilot_adb_shell", {"argv": ["getprop", "ro.build.version.release"]}),
+                ("azurpilot_release_device_control", {"lease_id": sample_lease}),
+                ("azurpilot_restart_emulator", {}),
+                ("azurpilot_restart_adb", {}),
+                ("azurpilot_update_application", {}),
+            ]
+            for tool_name, args in l2_invocations:
+                decision = await gate.invoke(
+                    conversation_id="dm:belfast",
+                    character_id="belfast",
+                    tool_name=tool_name,
+                    arguments=args,
+                )
+                assert decision.status == "pending_approval"
+                assert decision.approval is not None
+                executed = await gate.approve(decision.approval["id"], confirm_high_risk=True)
+                assert executed["status"] == "executed"
+                assert not mock.active_leases
+
+            # Failure path: click fails after acquire -> release MUST still pass strict schema & free lease
+            mock.calls.clear()
+            mock.fail_tool = "azurpilot_click"
+            fail_decision = await gate.invoke(
+                conversation_id="dm:belfast",
+                character_id="belfast",
+                tool_name="azurpilot_click",
+                arguments={"x": 10, "y": 20},
+            )
+            assert fail_decision.approval is not None
+            with pytest.raises(AzurPilotMcpCallError):
+                await gate.approve(fail_decision.approval["id"], confirm_high_risk=True)
+            assert not mock.active_leases
+            assert [name for name, _ in mock.calls] == [
+                "azurpilot_acquire_device_control",
+                "azurpilot_click",
+                "azurpilot_release_device_control",
+            ]
+            assert mock.calls[0][1] == {"instance": "alas"}
+            assert mock.calls[2][1] == {"instance": "alas", "lease_id": sample_lease}
+        finally:
+            store.close()
+
+    asyncio.run(scenario())

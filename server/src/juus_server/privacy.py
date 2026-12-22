@@ -219,9 +219,7 @@ def filter_memories_for_context(
             # Fail-closed Rule 2: Group-scoped memories may only be recalled in the same group.
             if category == "group_shared" or source == "group_chat":
                 if not item.conversation_id or item.conversation_id != conversation_id:
-                    blocked.append(
-                        BlockedMemory(item.id, category, source, "cross_group_boundary")
-                    )
+                    blocked.append(BlockedMemory(item.id, category, source, "cross_group_boundary"))
                     continue
 
             # Fail-closed Rule 3: Defense-in-depth sensitive content scan even on safe categories.
@@ -288,7 +286,4 @@ def format_memory_prompt_note(
             + "\n".join(lines)
             + "\n严禁提及任何未列出的私聊话题、健康、财务、工作烦恼、住址或私密吐槽。"
         )
-    return (
-        "【指挥官近期背景（只读记忆，自然参考即可，不要生硬背诵）】\n"
-        + "\n".join(lines)
-    )
+    return "【指挥官近期背景（只读记忆，自然参考即可，不要生硬背诵）】\n" + "\n".join(lines)

@@ -35,7 +35,9 @@ class ReadOnlyMemoryProvider(Protocol):
     async def aclose(self) -> None: ...
 
 
-def parse_memory_item(raw: Mapping[str, Any], *, default_source: str = "chronicle") -> MemoryItem | None:
+def parse_memory_item(
+    raw: Mapping[str, Any], *, default_source: str = "chronicle"
+) -> MemoryItem | None:
     """Normalize one untrusted JSON record into a ``MemoryItem``."""
     content = str(raw.get("content") or raw.get("summary") or raw.get("text") or "").strip()
     if not content:
@@ -48,7 +50,11 @@ def parse_memory_item(raw: Mapping[str, Any], *, default_source: str = "chronicl
     created_at_raw = raw.get("created_at") or raw.get("timestamp")
     created_at = str(created_at_raw).strip() if created_at_raw else None
     raw_tags = raw.get("tags") or ()
-    tags = tuple(str(tag).strip() for tag in raw_tags if str(tag).strip()) if isinstance(raw_tags, list | tuple) else ()
+    tags = (
+        tuple(str(tag).strip() for tag in raw_tags if str(tag).strip())
+        if isinstance(raw_tags, list | tuple)
+        else ()
+    )
     metadata = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
     return MemoryItem(
         id=item_id,
@@ -140,7 +146,9 @@ class ChronicleHttpMemoryProvider:
         if isinstance(payload, list):
             raw_items = payload
         elif isinstance(payload, Mapping):
-            raw_items = payload.get("items") or payload.get("memories") or payload.get("entries") or []
+            raw_items = (
+                payload.get("items") or payload.get("memories") or payload.get("entries") or []
+            )
         else:
             return ()
 
@@ -208,7 +216,9 @@ class ChronicleFileMemoryProvider:
             if isinstance(loaded, list):
                 records = [item for item in loaded if isinstance(item, Mapping)]
             elif isinstance(loaded, Mapping):
-                raw_list = loaded.get("items") or loaded.get("memories") or loaded.get("entries") or []
+                raw_list = (
+                    loaded.get("items") or loaded.get("memories") or loaded.get("entries") or []
+                )
                 if isinstance(raw_list, list):
                     records = [item for item in raw_list if isinstance(item, Mapping)]
 
