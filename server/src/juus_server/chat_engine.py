@@ -6,13 +6,16 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from .bubbles import BubblePolicy, shape_reply
+from .director import RuleBasedGroupDirector, filter_group_bubbles
 from .gateway import AsyncModelGateway, GatewayError
 from .personas import PERSONA_BY_ID, CharacterPersona, build_direct_prompt, build_group_prompt
+from .schedule import ScheduleEngine, format_schedule_prompt_note
 from .store import DEFAULT_USER_ID, JuusStore, NotFoundError
 
 
@@ -209,13 +212,20 @@ class ChatEngine:
         gateway: AsyncModelGateway,
         personas: Mapping[str, CharacterPersona] | None = None,
         speaker_selector: GroupSpeakerSelector | None = None,
+        director: RuleBasedGroupDirector | None = None,
+        schedule_engine: ScheduleEngine | None = None,
         event_hub: EventHub | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.store = store
         self.gateway = gateway
         self.personas = dict(personas or PERSONA_BY_ID)
-        self.speaker_selector = speaker_selector or SimpleGroupSpeakerSelector()
+        self.schedule = schedule_engine or ScheduleEngine()
+        self.director = director or RuleBasedGroupDirector(schedule_engine=self.schedule)
+        self._custom_speaker_selector = speaker_selector
+        self.speaker_selector: GroupSpeakerSelector = speaker_selector or self.director
         self.events = event_hub or EventHub()
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._runtimes: dict[str, _ConversationRuntime] = {}
 
     def _runtime(self, conversation_id: str) -> _ConversationRuntime:
@@ -264,6 +274,10 @@ class ChatEngine:
             content=text,
             reply_to_message_id=reply_to_message_id,
             increment_unread=False,
+        )
+        # Commander replied: reset unanswered proactive backoff for characters in this chat.
+        self.store.record_user_reply_for_proactive(
+            conv["character_ids"], replied_at=user_msg["created_at"]
         )
         self.events.publish(
             "user_message",
@@ -414,86 +428,177 @@ class ChatEngine:
             recent_history = self.store.get_recent_messages(
                 conversation_id, limit=24, before_seq=first_seq
             )
-            if conv["kind"] == "direct":
-                speakers = member_personas[:1]
-            else:
-                speakers = self.speaker_selector.select_speakers(
-                    conversation=conv,
-                    member_personas=member_personas,
-                    recent_messages=recent_history,
-                    pending_messages=batch,
-                    explicit_mentions=explicit_mentions,
-                )
-
-            if not speakers:
-                raise RuntimeError("no active character assigned to conversation")
-
             policy = self.current_policy()
             secretary_id = self.store.get_secretary_state()["character_id"]
             member_names = [persona.display_name for persona in member_personas]
+            now = self._clock()
             same_turn_history: list[dict[str, str]] = []
 
-            for speaker in speakers:
-                if runtime.generation_seq != my_seq:
-                    raise asyncio.CancelledError
-
-                current_speaker_id = speaker.id
-                self.events.publish(
-                    "typing",
-                    {
-                        "conversation_id": conversation_id,
-                        "turn_id": turn_id,
-                        "user_message_ids": batch_ids,
-                        "character_id": speaker.id,
-                        "display_name": speaker.display_name,
-                        "is_typing": True,
-                    },
+            if conv["kind"] == "group" and self._custom_speaker_selector is None:
+                relationships = self.store.get_relationship_map()
+                turn_state = self.director.start_turn(
+                    conversation_id=conversation_id,
+                    member_personas=member_personas,
+                    pending_messages=batch,
+                    explicit_mentions=explicit_mentions,
+                    turn_seed=str(batch[-1]["id"]),
                 )
+                recent_group_texts = [
+                    str(msg["content"])
+                    for msg in recent_history[-8:]
+                    if msg.get("sender_type") == "character" and str(msg.get("content", "")).strip()
+                ]
+                previous_emitted_speaker_id: str | None = None
 
-                prompt_history = self._format_history_for_prompt(
-                    recent_history,
-                    is_group=conv["kind"] == "group",
-                    speaker_id=speaker.id,
-                )
-                prompt_history.extend(same_turn_history)
+                while True:
+                    if runtime.generation_seq != my_seq:
+                        raise asyncio.CancelledError
 
-                if conv["kind"] == "direct":
-                    prompt_messages = build_direct_prompt(
-                        speaker,
-                        history=prompt_history,
-                        pending_user_texts=batch_texts,
-                        is_secretary=(speaker.id == secretary_id),
+                    decision = self.director.next_speaker(
+                        state=turn_state,
+                        member_personas=member_personas,
+                        recent_messages=recent_history,
+                        pending_messages=batch,
+                        relationships=relationships,
+                        now=now,
                     )
-                else:
-                    prompt_messages = build_group_prompt(
-                        speaker,
+                    if decision.speaker is None:
+                        break
+
+                    speaker = decision.speaker
+                    current_speaker_id = speaker.id
+                    self.events.publish(
+                        "typing",
+                        {
+                            "conversation_id": conversation_id,
+                            "turn_id": turn_id,
+                            "user_message_ids": batch_ids,
+                            "character_id": speaker.id,
+                            "display_name": speaker.display_name,
+                            "is_typing": True,
+                        },
+                    )
+
+                    prompt_history = self._format_history_for_prompt(
+                        recent_history,
+                        is_group=True,
+                        speaker_id=speaker.id,
+                    )
+                    prompt_history.extend(same_turn_history)
+                    prompt_messages = self.director.build_group_messages(
+                        conversation_id=conversation_id,
                         group_title=conv["title"],
-                        member_names=member_names,
+                        speaker=speaker,
+                        member_personas=member_personas,
                         history=prompt_history,
                         pending_user_texts=batch_texts,
+                        relationships=relationships,
+                        status_snapshot=decision.status_snapshot,
                     )
 
-                raw_reply = await self.gateway.complete(
-                    messages=prompt_messages,
-                    metadata={
-                        "conversation_id": conversation_id,
-                        "conversation_kind": conv["kind"],
-                        "speaker_id": speaker.id,
-                        "turn_id": turn_id,
-                    },
-                    max_tokens=policy.max_tokens,
-                )
+                    raw_reply = await self.gateway.complete(
+                        messages=prompt_messages,
+                        metadata={
+                            "conversation_id": conversation_id,
+                            "conversation_kind": "group",
+                            "speaker_id": speaker.id,
+                            "turn_id": turn_id,
+                            "director_step": str(decision.step),
+                        },
+                        max_tokens=policy.max_tokens,
+                    )
+                    if runtime.generation_seq != my_seq:
+                        raise asyncio.CancelledError
 
-                if runtime.generation_seq != my_seq:
-                    raise asyncio.CancelledError
+                    shaped = shape_reply(raw_reply, policy=policy, allow_skip=True)
+                    if shaped.skipped:
+                        self.events.publish(
+                            "typing",
+                            {
+                                "conversation_id": conversation_id,
+                                "turn_id": turn_id,
+                                "user_message_ids": batch_ids,
+                                "character_id": speaker.id,
+                                "display_name": speaker.display_name,
+                                "is_typing": False,
+                            },
+                        )
+                        self.director.record_step_outcome(
+                            turn_state, speaker_id=speaker.id, emitted_texts=()
+                        )
+                        continue
 
-                shaped = shape_reply(
-                    raw_reply,
-                    policy=policy,
-                    allow_skip=(conv["kind"] == "group"),
-                )
+                    if shaped.needs_retry:
+                        raise GatewayError("model returned no usable bubble after de-AI shaping")
 
-                if shaped.skipped:
+                    filtered = filter_group_bubbles(
+                        shaped.bubbles,
+                        recent_group_texts,
+                        similarity_threshold=self.director.config.similarity_threshold,
+                    )
+                    if not filtered.kept:
+                        self.events.publish(
+                            "typing",
+                            {
+                                "conversation_id": conversation_id,
+                                "turn_id": turn_id,
+                                "user_message_ids": batch_ids,
+                                "character_id": speaker.id,
+                                "display_name": speaker.display_name,
+                                "is_typing": False,
+                            },
+                        )
+                        self.director.record_step_outcome(
+                            turn_state, speaker_id=speaker.id, emitted_texts=()
+                        )
+                        continue
+
+                    if not committed_batch:
+                        consumed_set = set(batch_ids)
+                        runtime.pending_messages = [
+                            msg for msg in runtime.pending_messages if msg["id"] not in consumed_set
+                        ]
+                        runtime.pending_mentions.clear()
+                        committed_batch = True
+
+                    speaker_texts: list[str] = []
+                    for bubble_idx, bubble in enumerate(filtered.kept):
+                        if bubble.typing_delay_ms > 0:
+                            await asyncio.sleep(bubble.typing_delay_ms / 1000.0)
+                        if runtime.generation_seq != my_seq:
+                            raise asyncio.CancelledError
+
+                        persisted = self.store.append_message(
+                            conversation_id=conversation_id,
+                            sender_type="character",
+                            sender_id=speaker.id,
+                            role="assistant",
+                            turn_id=turn_id,
+                            bubble_index=bubble_idx,
+                            kind=bubble.kind,
+                            content=bubble.text,
+                            media_id=bubble.media_id,
+                            typing_delay_ms=bubble.typing_delay_ms,
+                            increment_unread=True,
+                        )
+                        emitted_messages.append(persisted)
+                        speaker_texts.append(bubble.text)
+                        recent_group_texts.append(bubble.text)
+                        self.events.publish(
+                            "bubble",
+                            {
+                                "conversation_id": conversation_id,
+                                "turn_id": turn_id,
+                                "user_message_ids": batch_ids,
+                                "character_id": speaker.id,
+                                "display_name": speaker.display_name,
+                                "bubble_index": bubble_idx,
+                                "typing_delay_ms": bubble.typing_delay_ms,
+                                "message": persisted,
+                                "warnings": [w.code for w in shaped.warnings],
+                            },
+                        )
+
                     self.events.publish(
                         "typing",
                         {
@@ -505,75 +610,181 @@ class ChatEngine:
                             "is_typing": False,
                         },
                     )
-                    continue
-
-                if shaped.needs_retry:
-                    raise GatewayError("model returned no usable bubble after de-AI shaping")
-
-                # Consume the pending user batch right before committing the first bubble.
-                if not committed_batch:
-                    consumed_set = set(batch_ids)
-                    runtime.pending_messages = [
-                        msg for msg in runtime.pending_messages if msg["id"] not in consumed_set
-                    ]
-                    runtime.pending_mentions.clear()
-                    committed_batch = True
-
-                speaker_texts: list[str] = []
-                for bubble_idx, bubble in enumerate(shaped.bubbles):
-                    if bubble.typing_delay_ms > 0:
-                        await asyncio.sleep(bubble.typing_delay_ms / 1000.0)
-                    if runtime.generation_seq != my_seq:
-                        raise asyncio.CancelledError
-
-                    persisted = self.store.append_message(
-                        conversation_id=conversation_id,
-                        sender_type="character",
-                        sender_id=speaker.id,
-                        role="assistant",
-                        turn_id=turn_id,
-                        bubble_index=bubble_idx,
-                        kind=bubble.kind,
-                        content=bubble.text,
-                        media_id=bubble.media_id,
-                        typing_delay_ms=bubble.typing_delay_ms,
-                        increment_unread=True,
-                    )
-                    emitted_messages.append(persisted)
-                    speaker_texts.append(bubble.text)
-                    self.events.publish(
-                        "bubble",
-                        {
-                            "conversation_id": conversation_id,
-                            "turn_id": turn_id,
-                            "user_message_ids": batch_ids,
-                            "character_id": speaker.id,
-                            "display_name": speaker.display_name,
-                            "bubble_index": bubble_idx,
-                            "typing_delay_ms": bubble.typing_delay_ms,
-                            "message": persisted,
-                            "warnings": [w.code for w in shaped.warnings],
-                        },
-                    )
-
-                self.events.publish(
-                    "typing",
-                    {
-                        "conversation_id": conversation_id,
-                        "turn_id": turn_id,
-                        "user_message_ids": batch_ids,
-                        "character_id": speaker.id,
-                        "display_name": speaker.display_name,
-                        "is_typing": False,
-                    },
-                )
-                if conv["kind"] == "group" and speaker_texts:
+                    if previous_emitted_speaker_id and previous_emitted_speaker_id != speaker.id:
+                        self.store.record_character_interaction(
+                            previous_emitted_speaker_id, speaker.id
+                        )
+                        relationships = self.store.get_relationship_map()
+                    previous_emitted_speaker_id = speaker.id
                     same_turn_history.append(
                         {
                             "role": "user",
                             "content": f"{speaker.display_name}：{' '.join(speaker_texts)}",
                         }
                     )
+                    self.director.record_step_outcome(
+                        turn_state, speaker_id=speaker.id, emitted_texts=speaker_texts
+                    )
+            else:
+                if conv["kind"] == "direct":
+                    speakers = member_personas[:1]
+                else:
+                    speakers = self.speaker_selector.select_speakers(
+                        conversation=conv,
+                        member_personas=member_personas,
+                        recent_messages=recent_history,
+                        pending_messages=batch,
+                        explicit_mentions=explicit_mentions,
+                    )
+
+                if not speakers:
+                    raise RuntimeError("no active character assigned to conversation")
+
+                for speaker in speakers:
+                    if runtime.generation_seq != my_seq:
+                        raise asyncio.CancelledError
+
+                    current_speaker_id = speaker.id
+                    self.events.publish(
+                        "typing",
+                        {
+                            "conversation_id": conversation_id,
+                            "turn_id": turn_id,
+                            "user_message_ids": batch_ids,
+                            "character_id": speaker.id,
+                            "display_name": speaker.display_name,
+                            "is_typing": True,
+                        },
+                    )
+
+                    prompt_history = self._format_history_for_prompt(
+                        recent_history,
+                        is_group=conv["kind"] == "group",
+                        speaker_id=speaker.id,
+                    )
+                    prompt_history.extend(same_turn_history)
+
+                    if conv["kind"] == "direct":
+                        status_snapshot = self.schedule.snapshot(
+                            speaker.id, now, was_addressed=True
+                        )
+                        prompt_messages = build_direct_prompt(
+                            speaker,
+                            history=prompt_history,
+                            pending_user_texts=batch_texts,
+                            is_secretary=(speaker.id == secretary_id),
+                            status_note=format_schedule_prompt_note(status_snapshot),
+                        )
+                    else:
+                        prompt_messages = build_group_prompt(
+                            speaker,
+                            group_title=conv["title"],
+                            member_names=member_names,
+                            history=prompt_history,
+                            pending_user_texts=batch_texts,
+                        )
+
+                    raw_reply = await self.gateway.complete(
+                        messages=prompt_messages,
+                        metadata={
+                            "conversation_id": conversation_id,
+                            "conversation_kind": conv["kind"],
+                            "speaker_id": speaker.id,
+                            "turn_id": turn_id,
+                        },
+                        max_tokens=policy.max_tokens,
+                    )
+
+                    if runtime.generation_seq != my_seq:
+                        raise asyncio.CancelledError
+
+                    shaped = shape_reply(
+                        raw_reply,
+                        policy=policy,
+                        allow_skip=(conv["kind"] == "group"),
+                    )
+
+                    if shaped.skipped:
+                        self.events.publish(
+                            "typing",
+                            {
+                                "conversation_id": conversation_id,
+                                "turn_id": turn_id,
+                                "user_message_ids": batch_ids,
+                                "character_id": speaker.id,
+                                "display_name": speaker.display_name,
+                                "is_typing": False,
+                            },
+                        )
+                        continue
+
+                    if shaped.needs_retry:
+                        raise GatewayError("model returned no usable bubble after de-AI shaping")
+
+                    # Consume the pending user batch right before committing the first bubble.
+                    if not committed_batch:
+                        consumed_set = set(batch_ids)
+                        runtime.pending_messages = [
+                            msg for msg in runtime.pending_messages if msg["id"] not in consumed_set
+                        ]
+                        runtime.pending_mentions.clear()
+                        committed_batch = True
+
+                    speaker_texts = []
+                    for bubble_idx, bubble in enumerate(shaped.bubbles):
+                        if bubble.typing_delay_ms > 0:
+                            await asyncio.sleep(bubble.typing_delay_ms / 1000.0)
+                        if runtime.generation_seq != my_seq:
+                            raise asyncio.CancelledError
+
+                        persisted = self.store.append_message(
+                            conversation_id=conversation_id,
+                            sender_type="character",
+                            sender_id=speaker.id,
+                            role="assistant",
+                            turn_id=turn_id,
+                            bubble_index=bubble_idx,
+                            kind=bubble.kind,
+                            content=bubble.text,
+                            media_id=bubble.media_id,
+                            typing_delay_ms=bubble.typing_delay_ms,
+                            increment_unread=True,
+                        )
+                        emitted_messages.append(persisted)
+                        speaker_texts.append(bubble.text)
+                        self.events.publish(
+                            "bubble",
+                            {
+                                "conversation_id": conversation_id,
+                                "turn_id": turn_id,
+                                "user_message_ids": batch_ids,
+                                "character_id": speaker.id,
+                                "display_name": speaker.display_name,
+                                "bubble_index": bubble_idx,
+                                "typing_delay_ms": bubble.typing_delay_ms,
+                                "message": persisted,
+                                "warnings": [w.code for w in shaped.warnings],
+                            },
+                        )
+
+                    self.events.publish(
+                        "typing",
+                        {
+                            "conversation_id": conversation_id,
+                            "turn_id": turn_id,
+                            "user_message_ids": batch_ids,
+                            "character_id": speaker.id,
+                            "display_name": speaker.display_name,
+                            "is_typing": False,
+                        },
+                    )
+                    if conv["kind"] == "group" and speaker_texts:
+                        same_turn_history.append(
+                            {
+                                "role": "user",
+                                "content": f"{speaker.display_name}：{' '.join(speaker_texts)}",
+                            }
+                        )
 
             # If every group speaker output SKIP, clear the pending batch cleanly.
             if not committed_batch:

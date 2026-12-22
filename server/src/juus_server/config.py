@@ -103,10 +103,20 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     cors_origins: tuple[str, ...] = _DEFAULT_CORS_ORIGINS
+    timezone: str = "UTC"
+    schedule_seed: str = "juus-v0.5"
+    ntfy_base_url: str = ""
+    ntfy_topic: str = ""
+    ntfy_token: str = ""
+    ntfy_timeout_seconds: float = 10.0
 
     @property
     def gateway_configured(self) -> bool:
         return bool(_usable_value(self.model_base_url))
+
+    @property
+    def ntfy_configured(self) -> bool:
+        return bool(_usable_value(self.ntfy_base_url) and _usable_value(self.ntfy_topic))
 
     @property
     def sqlite_path(self) -> str:
@@ -198,4 +208,12 @@ class Settings:
             host=values.get("JUUS_HOST", "127.0.0.1").strip() or "127.0.0.1",
             port=_parse_int(values, "JUUS_PORT", 8000, minimum=1),
             cors_origins=_parse_cors_origins(values),
+            timezone=values.get("JUUS_TIMEZONE", "UTC").strip() or "UTC",
+            schedule_seed=values.get("JUUS_SCHEDULE_SEED", "juus-v0.5").strip() or "juus-v0.5",
+            ntfy_base_url=_usable_value(values.get("JUUS_NTFY_BASE_URL", "")),
+            ntfy_topic=_usable_value(values.get("JUUS_NTFY_TOPIC", "")),
+            ntfy_token=_usable_value(values.get("JUUS_NTFY_TOKEN", "")),
+            ntfy_timeout_seconds=_parse_float(
+                values, "JUUS_NTFY_TIMEOUT_SECONDS", 10.0, minimum=0.1
+            ),
         )
