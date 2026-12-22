@@ -983,6 +983,7 @@ class RuleBasedGroupDirector:
         pending_user_texts: Sequence[str],
         relationships: Mapping[str, CharacterRelationship],
         status_snapshot: CharacterStatusSnapshot | None = None,
+        memory_note: str | None = None,
     ) -> list[dict[str, str]]:
         """Build group prompt preserving an immutable per-character cached prefix."""
         prefix_entry = self.prefix_cache.get_or_build(
@@ -999,6 +1000,8 @@ class RuleBasedGroupDirector:
         rel_note = format_relationship_context(speaker.id, member_personas, relationships)
         if rel_note:
             dynamic_notes.append(rel_note)
+        if memory_note and memory_note.strip():
+            dynamic_notes.append(memory_note.strip())
         if dynamic_notes:
             messages.append({"role": "system", "content": "\n\n".join(dynamic_notes)})
 

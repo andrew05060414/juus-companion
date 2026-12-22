@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -11,13 +12,24 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from .azurpilot import (
+    AzurPilotMcpCallError,
+    AzurPilotPermissionError,
+    AzurPilotSecurityGate,
+    build_secretary_tool_prompt_note,
+    extract_tool_calls,
+)
 from .bubbles import BubblePolicy, shape_reply
 from .director import RuleBasedGroupDirector, filter_group_bubbles
 from .game_status import NOT_ON_DUTY_NOTE, GameStatusReader
 from .gateway import AsyncModelGateway, GatewayError
+from .memory import ReadOnlyMemoryProvider
 from .personas import PERSONA_BY_ID, CharacterPersona, build_direct_prompt, build_group_prompt
+from .privacy import filter_memories_for_context, format_memory_prompt_note
 from .schedule import ScheduleEngine, format_schedule_prompt_note
 from .store import DEFAULT_USER_ID, JuusStore, NotFoundError
+
+logger = logging.getLogger(__name__)
 
 
 def format_sse_event(event_name: str, payload: Mapping[str, Any]) -> str:
@@ -217,10 +229,14 @@ class ChatEngine:
         schedule_engine: ScheduleEngine | None = None,
         event_hub: EventHub | None = None,
         game_status: GameStatusReader | None = None,
+        azurpilot_gate: AzurPilotSecurityGate | None = None,
+        memory_provider: ReadOnlyMemoryProvider | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.store = store
         self.game_status = game_status
+        self.azurpilot_gate = azurpilot_gate
+        self.memory_provider = memory_provider
         self.gateway = gateway
         self.personas = dict(personas or PERSONA_BY_ID)
         self.schedule = schedule_engine or ScheduleEngine()
@@ -230,6 +246,114 @@ class ChatEngine:
         self.events = event_hub or EventHub()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._runtimes: dict[str, _ConversationRuntime] = {}
+
+    async def _build_memory_note(
+        self,
+        *,
+        conversation_id: str,
+        conversation_kind: str,
+        character_id: str,
+        query: str,
+    ) -> str | None:
+        if self.memory_provider is None or not self.memory_provider.configured:
+            return None
+        try:
+            items = await self.memory_provider.fetch_recent_memories(
+                conversation_id=conversation_id,
+                conversation_kind=conversation_kind,
+                character_id=character_id,
+                query=query,
+                limit=8,
+            )
+        except Exception:
+            logger.warning("Read-only memory provider failed; continuing without memory note", exc_info=True)
+            return None
+        filtered = filter_memories_for_context(
+            items,
+            conversation_kind=conversation_kind,
+            conversation_id=conversation_id,
+        )
+        return format_memory_prompt_note(
+            filtered.allowed,
+            is_group=(conversation_kind == "group"),
+        )
+
+    async def _resolve_model_tool_calls(
+        self,
+        *,
+        raw_reply: str,
+        conversation: Mapping[str, Any],
+        speaker: CharacterPersona,
+        prompt_messages: list[dict[str, str]],
+        metadata: Mapping[str, str],
+        max_tokens: int,
+    ) -> str:
+        cleaned, calls = extract_tool_calls(raw_reply)
+        if not calls:
+            return raw_reply
+
+        # Group chats or unconfigured AzurPilot never execute any tool directive.
+        if self.azurpilot_gate is None or conversation["kind"] != "direct":
+            return cleaned or "SKIP"
+
+        working_messages = list(prompt_messages)
+        current_reply = raw_reply
+        for _step in range(2):
+            cleaned, calls = extract_tool_calls(current_reply)
+            if not calls:
+                return current_reply
+            call = calls[0]
+            try:
+                decision = await self.azurpilot_gate.invoke(
+                    conversation_id=str(conversation["id"]),
+                    character_id=speaker.id,
+                    tool_name=str(call["tool"]),
+                    arguments=call["arguments"],
+                    reason=str(call.get("reason") or ""),
+                )
+            except AzurPilotPermissionError as exc:
+                if cleaned:
+                    return cleaned
+                if exc.code == "l2_locked":
+                    return (
+                        "<bubble>高危设备接管功能现在默认锁着呢。</bubble>"
+                        "<bubble>需要排障的话先去设置里开启排障模式，再让我发确认卡片吧。</bubble>"
+                    )
+                if exc.code == "scope_denied":
+                    return "<bubble>挂机调度只有当班秘书舰在单聊里才能操作，这边动不了哦。</bubble>"
+                return "<bubble>这个操作不在允许的港区工具清单里，我不能执行。</bubble>"
+            except AzurPilotMcpCallError:
+                return cleaned or "<bubble>刚刚连挂机程序没成功，先确认下那边开着没有吧。</bubble>"
+
+            if decision.status == "pending_approval":
+                if cleaned:
+                    return cleaned
+                tier_label = "高危二次确认" if decision.tier == "L2" else "操作确认"
+                return (
+                    f"<bubble>我已经把{tier_label}卡片发出来了。</bubble>"
+                    "<bubble>你核对没问题点同意，我再真正执行。</bubble>"
+                )
+
+            # L0 read-only result: feed back into one concise follow-up turn.
+            serialized = json.dumps(decision.result or {}, ensure_ascii=False)[:1500]
+            working_messages.append({"role": "assistant", "content": cleaned or "我先去查一下。"})
+            working_messages.append(
+                {
+                    "role": "system",
+                    "content": (
+                        f"【L0 只读查询结果：{decision.tool_name}】\n{serialized}\n"
+                        "请根据以上真实结果用自然短气泡回复指挥官，不要再输出 <tool_call>。"
+                    ),
+                }
+            )
+            current_reply = await self.gateway.complete(
+                messages=working_messages,
+                metadata={**metadata, "tool_followup": decision.tool_name},
+                max_tokens=max_tokens,
+            )
+
+        final_cleaned, _ = extract_tool_calls(current_reply)
+        return final_cleaned or current_reply
 
     def _runtime(self, conversation_id: str) -> _ConversationRuntime:
         runtime = self._runtimes.get(conversation_id)
@@ -488,6 +612,12 @@ class ChatEngine:
                         speaker_id=speaker.id,
                     )
                     prompt_history.extend(same_turn_history)
+                    group_memory_note = await self._build_memory_note(
+                        conversation_id=conversation_id,
+                        conversation_kind="group",
+                        character_id=speaker.id,
+                        query=" ".join(batch_texts),
+                    )
                     prompt_messages = self.director.build_group_messages(
                         conversation_id=conversation_id,
                         group_title=conv["title"],
@@ -497,6 +627,7 @@ class ChatEngine:
                         pending_user_texts=batch_texts,
                         relationships=relationships,
                         status_snapshot=decision.status_snapshot,
+                        memory_note=group_memory_note,
                     )
 
                     raw_reply = await self.gateway.complete(
@@ -512,6 +643,10 @@ class ChatEngine:
                     )
                     if runtime.generation_seq != my_seq:
                         raise asyncio.CancelledError
+
+                    raw_reply, _ = extract_tool_calls(raw_reply)
+                    if not raw_reply:
+                        raw_reply = "SKIP"
 
                     shaped = shape_reply(raw_reply, policy=policy, allow_skip=True)
                     if shaped.skipped:
@@ -679,6 +814,26 @@ class ChatEngine:
                                 else NOT_ON_DUTY_NOTE
                             )
                             status_note = f"{status_note}\n\n{game_note}"
+                        elif self.azurpilot_gate is not None:
+                            game_note = (
+                                await self.azurpilot_gate.get_context_note()
+                                if speaker.id == secretary_id
+                                else NOT_ON_DUTY_NOTE
+                            )
+                            status_note = f"{status_note}\n\n{game_note}"
+                        if self.azurpilot_gate is not None and speaker.id == secretary_id:
+                            tool_note = build_secretary_tool_prompt_note(
+                                troubleshooting_mode=self.azurpilot_gate.is_troubleshooting_enabled()
+                            )
+                            status_note = f"{status_note}\n\n{tool_note}"
+                        direct_memory_note = await self._build_memory_note(
+                            conversation_id=conversation_id,
+                            conversation_kind="direct",
+                            character_id=speaker.id,
+                            query=" ".join(batch_texts),
+                        )
+                        if direct_memory_note:
+                            status_note = f"{status_note}\n\n{direct_memory_note}"
                         prompt_messages = build_direct_prompt(
                             speaker,
                             history=prompt_history,
@@ -687,27 +842,44 @@ class ChatEngine:
                             status_note=status_note,
                         )
                     else:
+                        group_memory_note = await self._build_memory_note(
+                            conversation_id=conversation_id,
+                            conversation_kind="group",
+                            character_id=speaker.id,
+                            query=" ".join(batch_texts),
+                        )
                         prompt_messages = build_group_prompt(
                             speaker,
                             group_title=conv["title"],
                             member_names=member_names,
                             history=prompt_history,
                             pending_user_texts=batch_texts,
+                            memory_note=group_memory_note,
                         )
 
+                    turn_metadata = {
+                        "conversation_id": conversation_id,
+                        "conversation_kind": conv["kind"],
+                        "speaker_id": speaker.id,
+                        "turn_id": turn_id,
+                    }
                     raw_reply = await self.gateway.complete(
                         messages=prompt_messages,
-                        metadata={
-                            "conversation_id": conversation_id,
-                            "conversation_kind": conv["kind"],
-                            "speaker_id": speaker.id,
-                            "turn_id": turn_id,
-                        },
+                        metadata=turn_metadata,
                         max_tokens=policy.max_tokens,
                     )
 
                     if runtime.generation_seq != my_seq:
                         raise asyncio.CancelledError
+
+                    raw_reply = await self._resolve_model_tool_calls(
+                        raw_reply=raw_reply,
+                        conversation=conv,
+                        speaker=speaker,
+                        prompt_messages=prompt_messages,
+                        metadata=turn_metadata,
+                        max_tokens=policy.max_tokens,
+                    )
 
                     shaped = shape_reply(
                         raw_reply,
@@ -954,3 +1126,5 @@ class ChatEngine:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         await self.gateway.aclose()
+        if self.memory_provider is not None:
+            await self.memory_provider.aclose()

@@ -14,11 +14,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .azurpilot import (
+    AzurPilotMcpCallError,
+    AzurPilotMcpClient,
+    AzurPilotPatrolInspector,
+    AzurPilotPermissionError,
+    AzurPilotSecurityGate,
+    McpToolCaller,
+)
 from .chat_engine import ChatEngine, GroupSpeakerSelector, format_sse_event
 from .config import Settings
 from .director import RuleBasedGroupDirector
 from .game_status import AzurPilotStatusReader, GameStatusReader
 from .gateway import AsyncModelGateway, UnconfiguredGateway, build_gateway
+from .memory import ReadOnlyMemoryProvider, build_memory_provider
+from .privacy import filter_memories_for_context, format_memory_prompt_note
 from .proactive import ProactiveEngine, ProactiveTrigger
 from .push import AsyncPushClient, DeliveryDispatcher, build_push_client
 from .schedule import ScheduleEngine
@@ -58,6 +68,24 @@ class SettingsPatchRequest(BaseModel):
     max_bubbles: int | None = Field(default=None, ge=1, le=4)
     max_bubble_chars: int | None = Field(default=None, ge=8, le=200)
     theme: str | None = Field(default=None, max_length=40)
+    troubleshooting_mode: bool | None = None
+
+
+class AzurPilotInvokeRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=128)
+    character_id: str = Field(min_length=1, max_length=64)
+    tool_name: str = Field(min_length=1, max_length=128)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(default="", max_length=500)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    confirm_high_risk: bool = False
+    note: str = Field(default="", max_length=500)
+
+
+class PatrolInspectRequest(BaseModel):
+    device_id: str = Field(default="default", min_length=1, max_length=64)
 
 
 class RelationshipUpdateRequest(BaseModel):
@@ -147,6 +175,10 @@ def create_app(
     schedule_engine: ScheduleEngine | None = None,
     push_client: AsyncPushClient | None = None,
     game_status: GameStatusReader | None = None,
+    azurpilot_client: McpToolCaller | None = None,
+    azurpilot_gate: AzurPilotSecurityGate | None = None,
+    azurpilot_inspector: AzurPilotPatrolInspector | None = None,
+    memory_provider: ReadOnlyMemoryProvider | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
     """Create a configured Juus Companion v0.5 FastAPI application."""
@@ -175,7 +207,22 @@ def create_app(
         runtime_game_status = AzurPilotStatusReader(
             url=runtime_settings.azurpilot_mcp_url,
             instance=runtime_settings.azurpilot_instance,
+            token=runtime_settings.azurpilot_mcp_token,
+            timeout_seconds=runtime_settings.azurpilot_timeout_seconds,
         )
+    runtime_mcp_client = azurpilot_client
+    if runtime_mcp_client is None and runtime_settings.azurpilot_mcp_url:
+        runtime_mcp_client = AzurPilotMcpClient(
+            url=runtime_settings.azurpilot_mcp_url,
+            instance=runtime_settings.azurpilot_instance,
+            token=runtime_settings.azurpilot_mcp_token,
+            timeout_seconds=runtime_settings.azurpilot_timeout_seconds,
+        )
+    runtime_memory_provider = (
+        memory_provider
+        if memory_provider is not None
+        else build_memory_provider(runtime_settings, store=runtime_store)
+    )
     engine = ChatEngine(
         store=runtime_store,
         gateway=runtime_gateway,
@@ -183,6 +230,7 @@ def create_app(
         director=runtime_director,
         schedule_engine=runtime_schedule,
         game_status=runtime_game_status,
+        memory_provider=runtime_memory_provider,
         clock=runtime_clock,
     )
     proactive_engine = ProactiveEngine(
@@ -193,13 +241,40 @@ def create_app(
         event_hub=engine.events,
         clock=runtime_clock,
     )
+    runtime_azurpilot_gate = azurpilot_gate
+    if runtime_azurpilot_gate is None and runtime_mcp_client is not None:
+        runtime_azurpilot_gate = AzurPilotSecurityGate(
+            store=runtime_store,
+            mcp_client=runtime_mcp_client,
+            event_hub=engine.events,
+            clock=runtime_clock,
+        )
+    if runtime_azurpilot_gate is not None:
+        if runtime_azurpilot_gate.events is None:
+            runtime_azurpilot_gate.events = engine.events
+        engine.azurpilot_gate = runtime_azurpilot_gate
+    runtime_inspector = azurpilot_inspector
+    if runtime_inspector is None and runtime_azurpilot_gate is not None:
+        runtime_inspector = AzurPilotPatrolInspector(
+            store=runtime_store,
+            mcp_client=runtime_azurpilot_gate.mcp_client,
+            proactive_engine=proactive_engine,
+            oil_low_threshold=runtime_settings.azurpilot_oil_low_threshold,
+            coin_low_threshold=runtime_settings.azurpilot_coin_low_threshold,
+            interval_seconds=runtime_settings.azurpilot_inspect_interval_seconds,
+            clock=runtime_clock,
+        )
     avatars_dir = runtime_settings.avatars_path
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if runtime_inspector is not None:
+            runtime_inspector.start()
         try:
             yield
         finally:
+            if runtime_inspector is not None:
+                await runtime_inspector.stop()
             await engine.shutdown()
             await dispatcher.aclose()
             if owns_store:
@@ -226,6 +301,9 @@ def create_app(
     app.state.director = runtime_director
     app.state.dispatcher = dispatcher
     app.state.proactive = proactive_engine
+    app.state.azurpilot_gate = runtime_azurpilot_gate
+    app.state.azurpilot_inspector = runtime_inspector
+    app.state.memory_provider = runtime_memory_provider
 
     @app.exception_handler(NotFoundError)
     async def _handle_not_found(_request: Request, exc: NotFoundError) -> JSONResponse:
@@ -238,6 +316,18 @@ def create_app(
     @app.exception_handler(StoreError)
     async def _handle_store_error(_request: Request, exc: StoreError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    @app.exception_handler(AzurPilotPermissionError)
+    async def _handle_azurpilot_permission(
+        _request: Request, exc: AzurPilotPermissionError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": exc.message, "code": exc.code})
+
+    @app.exception_handler(AzurPilotMcpCallError)
+    async def _handle_azurpilot_mcp_error(
+        _request: Request, exc: AzurPilotMcpCallError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": str(exc), "code": "mcp_error"})
 
     # ------------------------------------------------------------------
     # Health & Bootstrap
@@ -253,6 +343,8 @@ def create_app(
             "environment": runtime_settings.environment,
             "gateway_configured": _is_gateway_configured(),
             "ntfy_configured": runtime_push.configured,
+            "azurpilot_configured": runtime_azurpilot_gate is not None,
+            "chronicle_configured": runtime_memory_provider.configured,
             "timezone": runtime_settings.timezone,
             "model_name": runtime_settings.model_name,
             "database": "sqlite",
@@ -273,8 +365,11 @@ def create_app(
             "conversations": conversations,
             "secretary": secretary,
             "settings": cfg,
+            "pending_approvals": runtime_store.list_mcp_approvals(status="pending", limit=50),
             "gateway_configured": _is_gateway_configured(),
             "ntfy_configured": runtime_push.configured,
+            "azurpilot_configured": runtime_azurpilot_gate is not None,
+            "chronicle_configured": runtime_memory_provider.configured,
             "model_name": runtime_settings.model_name,
         }
 
@@ -586,6 +681,8 @@ def create_app(
             **runtime_store.get_settings(),
             "gateway_configured": _is_gateway_configured(),
             "ntfy_configured": runtime_push.configured,
+            "azurpilot_configured": runtime_azurpilot_gate is not None,
+            "chronicle_configured": runtime_memory_provider.configured,
             "model_name": runtime_settings.model_name,
         }
 
@@ -597,6 +694,8 @@ def create_app(
             **updated,
             "gateway_configured": _is_gateway_configured(),
             "ntfy_configured": runtime_push.configured,
+            "azurpilot_configured": runtime_azurpilot_gate is not None,
+            "chronicle_configured": runtime_memory_provider.configured,
             "model_name": runtime_settings.model_name,
         }
 
@@ -694,5 +793,138 @@ def create_app(
             max_attempts=req.max_attempts,
             limit=req.limit,
         )
+
+    # ------------------------------------------------------------------
+    # Stage 3: AzurPilot MCP Security Gate, Approvals & L0 Patrol
+    # ------------------------------------------------------------------
+    def _require_azurpilot_gate() -> AzurPilotSecurityGate:
+        if runtime_azurpilot_gate is None:
+            raise HTTPException(
+                status_code=503,
+                detail="AzurPilot MCP plugin is not configured. Set JUUS_AZURPILOT_MCP_URL to enable.",
+            )
+        return runtime_azurpilot_gate
+
+    @app.get("/api/v1/azurpilot/tools")
+    async def list_azurpilot_tools() -> dict[str, Any]:
+        troubleshooting = bool(runtime_store.get_settings().get("troubleshooting_mode", False))
+        if runtime_azurpilot_gate is None:
+            return {
+                "configured": False,
+                "troubleshooting_mode": troubleshooting,
+                "secretary_character_id": runtime_store.get_secretary_state()["character_id"],
+                "tools": [],
+            }
+        return {
+            "configured": True,
+            "troubleshooting_mode": troubleshooting,
+            "secretary_character_id": runtime_store.get_secretary_state()["character_id"],
+            "tools": runtime_azurpilot_gate.list_tools_status(),
+        }
+
+    @app.post("/api/v1/azurpilot/invoke")
+    async def invoke_azurpilot_tool(body: AzurPilotInvokeRequest) -> JSONResponse:
+        gate = _require_azurpilot_gate()
+        decision = await gate.invoke(
+            conversation_id=body.conversation_id,
+            character_id=body.character_id,
+            tool_name=body.tool_name,
+            arguments=body.arguments,
+            reason=body.reason,
+        )
+        status_code = 202 if decision.status == "pending_approval" else 200
+        return JSONResponse(status_code=status_code, content=decision.to_dict())
+
+    @app.post("/api/v1/azurpilot/inspect")
+    async def inspect_azurpilot(body: PatrolInspectRequest | None = None) -> dict[str, Any]:
+        if runtime_inspector is None:
+            raise HTTPException(
+                status_code=503,
+                detail="AzurPilot MCP plugin is not configured. Set JUUS_AZURPILOT_MCP_URL to enable.",
+            )
+        req = body or PatrolInspectRequest()
+        report = await runtime_inspector.inspect_once(device_id=req.device_id)
+        return report.to_dict()
+
+    @app.get("/api/v1/approvals")
+    async def list_approvals(
+        conversation_id: str | None = Query(default=None, max_length=128),
+        status: str | None = Query(default=None, max_length=32),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        return runtime_store.list_mcp_approvals(
+            conversation_id=conversation_id,
+            status=status,
+            limit=limit,
+        )
+
+    @app.get("/api/v1/approvals/{approval_id}")
+    async def get_approval(approval_id: str) -> dict[str, Any]:
+        card = runtime_store.get_mcp_approval(approval_id)
+        if card is None:
+            raise NotFoundError(f"unknown approval: {approval_id}")
+        return card
+
+    @app.post("/api/v1/approvals/{approval_id}/approve")
+    async def approve_mcp_card(
+        approval_id: str, body: ApprovalDecisionRequest | None = None
+    ) -> dict[str, Any]:
+        gate = _require_azurpilot_gate()
+        req = body or ApprovalDecisionRequest()
+        return await gate.approve(
+            approval_id,
+            confirm_high_risk=req.confirm_high_risk,
+            decision_note=req.note,
+        )
+
+    @app.post("/api/v1/approvals/{approval_id}/reject")
+    async def reject_mcp_card(
+        approval_id: str, body: ApprovalDecisionRequest | None = None
+    ) -> dict[str, Any]:
+        gate = _require_azurpilot_gate()
+        req = body or ApprovalDecisionRequest()
+        return await gate.reject(approval_id, reason=req.note)
+
+    # ------------------------------------------------------------------
+    # Stage 3: Chronicle Read-Only Memory & Privacy Gate Preview
+    # ------------------------------------------------------------------
+    @app.get("/api/v1/memories/preview")
+    async def preview_filtered_memories(
+        conversation_id: str = Query(min_length=1, max_length=128),
+        character_id: str = Query(default="", max_length=64),
+        q: str = Query(default="", max_length=200),
+        limit: int = Query(default=8, ge=1, le=50),
+    ) -> dict[str, Any]:
+        conv = runtime_store.get_conversation(conversation_id)
+        if conv is None:
+            raise NotFoundError(f"unknown conversation: {conversation_id}")
+        target_char = character_id or (conv["character_ids"][0] if conv["character_ids"] else "")
+        raw_items = (
+            await runtime_memory_provider.fetch_recent_memories(
+                conversation_id=conversation_id,
+                conversation_kind=conv["kind"],
+                character_id=target_char,
+                query=q,
+                limit=limit,
+            )
+            if runtime_memory_provider.configured
+            else ()
+        )
+        filtered = filter_memories_for_context(
+            raw_items,
+            conversation_kind=conv["kind"],
+            conversation_id=conversation_id,
+        )
+        return {
+            "configured": runtime_memory_provider.configured,
+            "conversation_id": conversation_id,
+            "conversation_kind": conv["kind"],
+            "allowed": [item.to_public_dict() for item in filtered.allowed],
+            "blocked": [item.to_dict() for item in filtered.blocked],
+            "prompt_note": format_memory_prompt_note(
+                filtered.allowed,
+                is_group=(conv["kind"] == "group"),
+            ),
+        }
 
     return app

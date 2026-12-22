@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_bubbles": 4,
     "max_bubble_chars": 40,
     "theme": "juus-light",
+    "troubleshooting_mode": False,
 }
 
 
@@ -233,6 +234,48 @@ class JuusStore:
                 ON delivery_ledger (device_id, seq);
             CREATE INDEX IF NOT EXISTS idx_delivery_ledger_device_status
                 ON delivery_ledger (device_id, status, seq);
+
+            CREATE TABLE IF NOT EXISTS mcp_approvals (
+                id TEXT PRIMARY KEY,
+                request_id TEXT NOT NULL UNIQUE,
+                conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                character_id TEXT NOT NULL REFERENCES characters(id),
+                tool_name TEXT NOT NULL,
+                tier TEXT NOT NULL CHECK (tier IN ('L1', 'L2')),
+                arguments_json TEXT NOT NULL DEFAULT '{}',
+                reason TEXT NOT NULL DEFAULT '',
+                dry_run_json TEXT,
+                diff_json TEXT,
+                revision TEXT,
+                requires_double_confirm INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'executed', 'rejected', 'failed')),
+                decision_note TEXT,
+                result_json TEXT,
+                error_text TEXT,
+                created_at TEXT NOT NULL,
+                decided_at TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mcp_approvals_conv_created
+                ON mcp_approvals (conversation_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status
+                ON mcp_approvals (status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'unknown',
+                source TEXT NOT NULL DEFAULT 'direct_chat',
+                conversation_id TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_memories_created
+                ON memories (created_at DESC);
             """
         )
         self._conn.commit()
@@ -498,6 +541,8 @@ class JuusStore:
                         not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0
                     ):
                         raise StoreError("typing_ms_per_char must be a non-negative number")
+                    if clean_key == "troubleshooting_mode" and not isinstance(value, bool):
+                        raise StoreError("troubleshooting_mode must be a boolean")
                     self._conn.execute(
                         """
                         INSERT INTO settings (key, value_json, updated_at)
@@ -1606,3 +1651,250 @@ class JuusStore:
                 "acked_ids": acked_ids,
                 "pending_count": pending_count,
             }
+
+    # ------------------------------------------------------------------
+    # MCP Approval Cards (Stage 3 L1/L2 Security Gate)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _row_to_mcp_approval(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "request_id": row["request_id"],
+            "conversation_id": row["conversation_id"],
+            "character_id": row["character_id"],
+            "tool_name": row["tool_name"],
+            "tier": row["tier"],
+            "arguments": json.loads(row["arguments_json"]),
+            "reason": row["reason"],
+            "dry_run_result": json.loads(row["dry_run_json"]) if row["dry_run_json"] else None,
+            "diff": json.loads(row["diff_json"]) if row["diff_json"] else None,
+            "revision": row["revision"],
+            "requires_double_confirm": bool(row["requires_double_confirm"]),
+            "status": row["status"],
+            "decision_note": row["decision_note"],
+            "result": json.loads(row["result_json"]) if row["result_json"] else None,
+            "error": row["error_text"],
+            "created_at": row["created_at"],
+            "decided_at": row["decided_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_mcp_approval(
+        self,
+        *,
+        request_id: str,
+        conversation_id: str,
+        character_id: str,
+        tool_name: str,
+        tier: str,
+        arguments: Mapping[str, Any],
+        reason: str = "",
+        dry_run_result: Mapping[str, Any] | None = None,
+        diff: Sequence[Mapping[str, Any]] | None = None,
+        revision: str | None = None,
+        requires_double_confirm: bool = False,
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        if tier not in {"L1", "L2"}:
+            raise StoreError(f"approval tier must be L1 or L2, got {tier!r}")
+        with self._lock:
+            if self.get_conversation(conversation_id) is None:
+                raise NotFoundError(f"unknown conversation: {conversation_id}")
+            if self.get_character(character_id) is None:
+                raise NotFoundError(f"unknown character: {character_id}")
+            now = created_at or utc_now_iso()
+            approval_id = f"apr:{uuid.uuid4().hex[:12]}"
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO mcp_approvals (
+                        id, request_id, conversation_id, character_id, tool_name, tier,
+                        arguments_json, reason, dry_run_json, diff_json, revision,
+                        requires_double_confirm, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (
+                        approval_id,
+                        request_id,
+                        conversation_id,
+                        character_id,
+                        tool_name,
+                        tier,
+                        json.dumps(dict(arguments), ensure_ascii=False),
+                        reason,
+                        json.dumps(dict(dry_run_result), ensure_ascii=False)
+                        if dry_run_result is not None
+                        else None,
+                        json.dumps([dict(item) for item in diff], ensure_ascii=False)
+                        if diff is not None
+                        else None,
+                        revision,
+                        1 if requires_double_confirm else 0,
+                        now,
+                        now,
+                    ),
+                )
+            created = self.get_mcp_approval(approval_id)
+            assert created is not None
+            return created
+
+    def get_mcp_approval(self, approval_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM mcp_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+            return self._row_to_mcp_approval(row) if row is not None else None
+
+    def list_mcp_approvals(
+        self,
+        *,
+        conversation_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if conversation_id:
+            clauses.append("conversation_id = ?")
+            params.append(conversation_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(safe_limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT * FROM mcp_approvals
+                {where}
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [self._row_to_mcp_approval(row) for row in rows]
+
+    def update_mcp_approval_status(
+        self,
+        approval_id: str,
+        *,
+        status: str,
+        decision_note: str | None = None,
+        result: Mapping[str, Any] | None = None,
+        error_text: str | None = None,
+        decided_at: str | None = None,
+    ) -> dict[str, Any]:
+        if status not in {"pending", "executed", "rejected", "failed"}:
+            raise StoreError(f"invalid approval status: {status!r}")
+        with self._lock:
+            existing = self.get_mcp_approval(approval_id)
+            if existing is None:
+                raise NotFoundError(f"unknown approval: {approval_id}")
+            now = decided_at or utc_now_iso()
+            with self._conn:
+                self._conn.execute(
+                    """
+                    UPDATE mcp_approvals
+                    SET status = ?,
+                        decision_note = ?,
+                        result_json = ?,
+                        error_text = ?,
+                        decided_at = COALESCE(decided_at, ?),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        status,
+                        decision_note,
+                        json.dumps(dict(result), ensure_ascii=False) if result is not None else None,
+                        error_text,
+                        now,
+                        now,
+                        approval_id,
+                    ),
+                )
+            updated = self.get_mcp_approval(approval_id)
+            assert updated is not None
+            return updated
+
+    # ------------------------------------------------------------------
+    # Local Read-Only Memory Records (paired with Chronicle + Privacy Gate)
+    # ------------------------------------------------------------------
+    def add_memory(
+        self,
+        *,
+        content: str,
+        category: str = "unknown",
+        source: str = "direct_chat",
+        conversation_id: str | None = None,
+        tags: Sequence[str] = (),
+        metadata: Mapping[str, Any] | None = None,
+        memory_id: str | None = None,
+        created_at: str | None = None,
+    ) -> dict[str, Any]:
+        clean = content.strip()
+        if not clean:
+            raise StoreError("memory content cannot be empty")
+        now = created_at or utc_now_iso()
+        mid = memory_id or f"mem:{uuid.uuid4().hex[:12]}"
+        with self._lock:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT INTO memories (
+                        id, content, category, source, conversation_id, tags_json, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        content = excluded.content,
+                        category = excluded.category,
+                        source = excluded.source,
+                        conversation_id = excluded.conversation_id,
+                        tags_json = excluded.tags_json,
+                        metadata_json = excluded.metadata_json
+                    """,
+                    (
+                        mid,
+                        clean,
+                        category.strip().lower() or "unknown",
+                        source.strip().lower() or "direct_chat",
+                        conversation_id,
+                        json.dumps([str(t) for t in tags if str(t).strip()], ensure_ascii=False),
+                        json.dumps(dict(metadata or {}), ensure_ascii=False),
+                        now,
+                    ),
+                )
+            row = self._conn.execute("SELECT * FROM memories WHERE id = ?", (mid,)).fetchone()
+            assert row is not None
+            return {
+                "id": row["id"],
+                "content": row["content"],
+                "category": row["category"],
+                "source": row["source"],
+                "conversation_id": row["conversation_id"],
+                "tags": json.loads(row["tags_json"]),
+                "metadata": json.loads(row["metadata_json"]),
+                "created_at": row["created_at"],
+            }
+
+    def list_memories(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memories ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+            return [
+                {
+                    "id": row["id"],
+                    "content": row["content"],
+                    "category": row["category"],
+                    "source": row["source"],
+                    "conversation_id": row["conversation_id"],
+                    "tags": json.loads(row["tags_json"]),
+                    "metadata": json.loads(row["metadata_json"]),
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ]

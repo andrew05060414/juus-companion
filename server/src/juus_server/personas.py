@@ -249,6 +249,7 @@ def build_group_prompt(
     member_names: Sequence[str],
     history: Sequence[Mapping[str, str]],
     pending_user_texts: Sequence[str],
+    memory_note: str | None = None,
 ) -> list[dict[str, str]]:
     """Assemble group-chat prompt messages for one selected character speaker."""
     habits = "\n".join(f"- {habit}" for habit in persona.habits)
@@ -266,6 +267,8 @@ def build_group_prompt(
         "- 禁止动作旁白、Markdown 列表和客服腔。"
     )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
+    if memory_note and memory_note.strip():
+        messages.append({"role": "system", "content": memory_note.strip()})
     for item in history:
         messages.append({"role": item["role"], "content": item["content"]})
     merged_user = "\n".join(text.strip() for text in pending_user_texts if text.strip())

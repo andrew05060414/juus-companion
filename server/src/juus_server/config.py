@@ -110,7 +110,16 @@ class Settings:
     ntfy_token: str = ""
     ntfy_timeout_seconds: float = 10.0
     azurpilot_mcp_url: str = ""
+    azurpilot_mcp_token: str = ""
     azurpilot_instance: str = "alas"
+    azurpilot_timeout_seconds: float = 8.0
+    azurpilot_inspect_interval_seconds: float = 0.0
+    azurpilot_oil_low_threshold: int = 1000
+    azurpilot_coin_low_threshold: int = 5000
+    chronicle_api_url: str = ""
+    chronicle_api_token: str = ""
+    chronicle_summary_file: str = ""
+    chronicle_timeout_seconds: float = 5.0
 
     @property
     def gateway_configured(self) -> bool:
@@ -119,6 +128,16 @@ class Settings:
     @property
     def ntfy_configured(self) -> bool:
         return bool(_usable_value(self.ntfy_base_url) and _usable_value(self.ntfy_topic))
+
+    @property
+    def azurpilot_configured(self) -> bool:
+        return bool(_usable_value(self.azurpilot_mcp_url))
+
+    @property
+    def chronicle_configured(self) -> bool:
+        return bool(
+            _usable_value(self.chronicle_api_url) or _usable_value(self.chronicle_summary_file)
+        )
 
     @property
     def sqlite_path(self) -> str:
@@ -219,5 +238,24 @@ class Settings:
                 values, "JUUS_NTFY_TIMEOUT_SECONDS", 10.0, minimum=0.1
             ),
             azurpilot_mcp_url=_usable_value(values.get("JUUS_AZURPILOT_MCP_URL", "")),
+            azurpilot_mcp_token=_usable_value(values.get("JUUS_AZURPILOT_MCP_TOKEN", "")),
             azurpilot_instance=values.get("JUUS_AZURPILOT_INSTANCE", "").strip() or "alas",
+            azurpilot_timeout_seconds=_parse_float(
+                values, "JUUS_AZURPILOT_TIMEOUT_SECONDS", 8.0, minimum=0.1
+            ),
+            azurpilot_inspect_interval_seconds=_parse_float(
+                values, "JUUS_AZURPILOT_INSPECT_INTERVAL_SECONDS", 0.0, minimum=0.0
+            ),
+            azurpilot_oil_low_threshold=_parse_int(
+                values, "JUUS_AZURPILOT_OIL_LOW_THRESHOLD", 1000, minimum=0
+            ),
+            azurpilot_coin_low_threshold=_parse_int(
+                values, "JUUS_AZURPILOT_COIN_LOW_THRESHOLD", 5000, minimum=0
+            ),
+            chronicle_api_url=_usable_value(values.get("JUUS_CHRONICLE_API_URL", "")),
+            chronicle_api_token=_usable_value(values.get("JUUS_CHRONICLE_API_TOKEN", "")),
+            chronicle_summary_file=_usable_value(values.get("JUUS_CHRONICLE_SUMMARY_FILE", "")),
+            chronicle_timeout_seconds=_parse_float(
+                values, "JUUS_CHRONICLE_TIMEOUT_SECONDS", 5.0, minimum=0.1
+            ),
         )
