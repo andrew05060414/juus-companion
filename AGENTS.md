@@ -1,12 +1,12 @@
 # AGENTS.md — AI 开发规则
 
-> 创建日期：2026-09-27 ｜ 最后更新：2026-09-27 ｜ 版本：v0.1
+> 创建日期：2026-09-27 ｜ 最后更新：2026-12-24 ｜ 版本：v0.2
 
 本仓库主要由 AI Agent 开发。开始任何任务前先读：`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`docs/DATA_POLICY.md` 以及 `docs/decisions/` 下的 ADR。
 
 ## 工作方式
 
-1. **一个任务 = 一个 GitHub Issue = 一个分支 = 一个 PR**。分支名：`<issue号>-<简短英文描述>`。不直接提交 `main`，不自动合并。
+1. **一个任务 = 一个 GitHub Issue = 一个分支 = 一个 PR**。分支名：`<issue号>-<简短英文描述>`。不直接提交 `main`。另一个 AI 审过、检查全过就自动合并；改到部署、数据政策、AI 规则这类文件，先由 TB 签字（清单在 pipeline 仓库的 `rules/juus-companion.json`）。
 2. **只做任务范围内的事**。发现范围外的问题，记录在 PR 描述或新开 Issue，不顺手改。
 3. **Builder ≠ Reviewer**：不审自己的 PR。
 4. **PR 必须包含**：
@@ -26,8 +26,7 @@
 
 ## 停止点（必须停下等 Andrew 批准）
 
-- 任何对 NAS 线上服务（AstrBot、9router、Chronicle、推送服务等）的部署或配置修改。
-- 合并 PR 到 `main`。
+- 对 NAS 线上服务（AstrBot、9router、Chronicle、推送服务等）做退不回去的修改（没留旧版、没备份）。留着旧版、能换回去的可以直接做。
 - 注册第三方账号、申请推送/开发者凭据。
 - 仓库改为公开。
 - ADR 状态从"提议"改为"已接受"。

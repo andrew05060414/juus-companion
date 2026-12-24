@@ -1,6 +1,6 @@
 # 路线图与工作量
 
-> 创建日期：2026-09-27 ｜ 最后更新：2026-12-04 ｜ 版本：v0.2
+> 创建日期：2026-09-27 ｜ 最后更新：2026-12-24 ｜ 版本：v0.3
 > 规划真源：本文件 + GitHub Milestones/Issues。执行由 Multica「啾信 Juus Companion」项目下的总控任务按阶段推进。
 
 ## 推进方式（AI 主导）
@@ -8,7 +8,7 @@
 - 每个里程碑拆成若干 GitHub Issue；每个 Issue 对应一个 Multica 执行任务、一个分支、一个 PR。
 - 同一阶段内的任务并行；一个阶段全部完成后，总控（Senior Reviewer）审查交付、决定是否推进到下一阶段。
 - **Builder ≠ Reviewer**：写代码的 Agent 不审自己的 PR；高风险改动由 Senior Reviewer 审。
-- 不自动合并到 main；PR 合并与 NAS 上的部署需要 Andrew 批准（见停止点）。
+- 审过、检查全过的 PR 自动合并；NAS 上留着旧版、能换回去的部署可以直接做（见 `AGENTS.md` 停止点）。
 - Andrew 只在 🛑 停止点出现，其余时间看进度即可。
 
 ## 当前执行状态（2026-12-04）
@@ -25,8 +25,8 @@
 |---|---|---|---|---:|---|
 | 1 | **M0 奠基与验证** | ① 工程骨架、CI（测试、密钥扫描、禁止提交游戏素材）<br>② 人设流水线底座（批量角色卡生成入口已冻结）<br>③ 大脑形态技术验证（A vs C'）→ ADR-0003 | ① Engineer @ Arknights<br>② Engineer (Fast)<br>③ Engineer @ Arknights | 1–2<br>3–5<br>2–3 | 3 位主力角色本地试聊反馈；ADR-0003 批准 |
 | 当前 | **3 位主力角色本地试聊** | 贝尔法斯特、企业、胡滕本地单聊原型；验证去酒馆腔后的微信式短气泡手感 | Engineer @ Arknights | 按反馈迭代 | Andrew 本地试玩反馈 |
-| 2 | **M1 大脑 MVP** | 数据模型与接口契约（OpenAPI 草案）、登录与设备、角色注册表、单聊、主动调度与角色自建提醒、记忆适配（Chronicle/Mnemosyne）、投递账本、推送路由（FCM + ntfy）、部署样例 | Engineer @ Arknights | 8–12 | 部署到 NAS 前批准 |
-| 2 | M1b 微信试聊 | 首批卡片导入现有 AstrBot（胡滕保持默认，可切换当班舰娘） | Operator @ NAS（需批准） | 0.5–1 | 改线上 AstrBot 前批准 |
+| 2 | **M1 大脑 MVP** | 数据模型与接口契约（OpenAPI 草案）、登录与设备、角色注册表、单聊、主动调度与角色自建提醒、记忆适配（Chronicle/Mnemosyne）、投递账本、推送路由（FCM + ntfy）、部署样例 | Engineer @ Arknights | 8–12 | 退不回去的 NAS 修改前批准 |
+| 2 | M1b 微信试聊 | 首批卡片导入现有 AstrBot（胡滕保持默认，可切换当班舰娘） | Operator @ NAS | 0.5–1 | 接入真实微信试聊前批准 |
 | 3 | **M2 Android MVP** | fork blyy 进 `app-android/`（保留署名与 GPL）、接入大脑、单聊、推送与确认、本地缓存同步、折叠屏双栏、私有 APK 发布 | Engineer @ Arknights | 8–11 | Fold 7 实机验收（锁屏、断网、重启、7 天） |
 | 4 | **M3 小群 + JUUs 动态** | 导演（轮次、[SKIP]、防循环）、小群 UI、JUUs 动态流与通知 | Engineer @ Arknights | 4–6 | 实机体验验收 |
 | 5 | **M4 角色扩充** | 第 2 批 95 位（抽样审）、第 3 批约 540 位（自动质检）、变体合并、新角色自动补 | Engineer (Fast) | 4–8 | 抽样验收 |
