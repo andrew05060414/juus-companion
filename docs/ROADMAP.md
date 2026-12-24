@@ -8,7 +8,7 @@
 - 每个里程碑拆成若干 GitHub Issue；每个 Issue 对应一个 Multica 执行任务、一个分支、一个 PR。
 - 同一阶段内的任务并行；一个阶段全部完成后，总控（Senior Reviewer）审查交付、决定是否推进到下一阶段。
 - **Builder ≠ Reviewer**：写代码的 Agent 不审自己的 PR；高风险改动由 Senior Reviewer 审。
-- 不自动合并到 main；PR 合并与 NAS 上的部署需要 Andrew 批准（见停止点）。
+- 审过、检查全过的 PR 自动合并；NAS 上留着旧版、能换回去的部署可以直接做（见 `AGENTS.md` 停止点）。
 - Andrew 只在 🛑 停止点出现，其余时间看进度即可。
 
 ## 当前执行状态（2026-12-04）
