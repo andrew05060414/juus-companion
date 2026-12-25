@@ -410,3 +410,131 @@ export function renderTimeline(
   container.scrollTop = container.scrollHeight;
   return { matchCount: count };
 }
+
+const APPROVAL_STATUS_LABELS = {
+  pending: '待指挥官确认',
+  executed: '已同意并执行',
+  rejected: '已拒绝（未执行）',
+  failed: '执行失败',
+};
+
+export function renderApprovalCards(
+  container,
+  state,
+  { onApprove, onReject, doc = globalThis.document } = {}
+) {
+  if (!container) return;
+  container.innerHTML = '';
+  const activeId = state.activeConversationId;
+  const cards = activeId ? state.approvalsByConversation?.get?.(activeId) || [] : [];
+  const visible = cards.filter((card) => card.status === 'pending' || card.decided_at).slice(0, 4);
+
+  if (visible.length === 0) {
+    container.classList.add('hidden');
+    return;
+  }
+  container.classList.remove('hidden');
+
+  for (const card of visible) {
+    const wrapper = doc.createElement('article');
+    wrapper.className = `approval-card tier-${card.tier.toLowerCase()} status-${card.status}`;
+    wrapper.dataset.approvalId = card.id;
+
+    const header = doc.createElement('div');
+    header.className = 'approval-card-header';
+
+    const badge = doc.createElement('span');
+    badge.className = `tier-badge ${card.tier === 'L2' ? 'tier-l2' : 'tier-l1'}`;
+    badge.textContent = card.tier === 'L2' ? 'L2 高危设备接管' : 'L1 调度审批';
+
+    const toolTitle = doc.createElement('strong');
+    toolTitle.className = 'approval-tool-name';
+    toolTitle.textContent = card.reason || card.tool_name;
+
+    const statusPill = doc.createElement('span');
+    statusPill.className = 'approval-status-pill';
+    statusPill.textContent = APPROVAL_STATUS_LABELS[card.status] || card.status;
+
+    header.append(badge, toolTitle, statusPill);
+    wrapper.appendChild(header);
+
+    const metaLine = doc.createElement('div');
+    metaLine.className = 'approval-meta';
+    const metaParts = [`工具：${card.tool_name}`];
+    if (card.revision) metaParts.push(`revision：${card.revision}`);
+    if (card.request_id) metaParts.push(`request_id：${card.request_id}`);
+    metaLine.textContent = metaParts.join(' · ');
+    wrapper.appendChild(metaLine);
+
+    if (Array.isArray(card.diff) && card.diff.length > 0) {
+      const diffBox = doc.createElement('div');
+      diffBox.className = 'approval-diff';
+      for (const entry of card.diff) {
+        const row = doc.createElement('div');
+        row.className = 'approval-diff-row';
+        const keySpan = doc.createElement('span');
+        keySpan.className = 'diff-key';
+        keySpan.textContent = String(entry.path || '');
+        const valSpan = doc.createElement('span');
+        valSpan.className = 'diff-values';
+        valSpan.textContent = `${JSON.stringify(entry.before)} → ${JSON.stringify(entry.after)}`;
+        row.append(keySpan, valSpan);
+        diffBox.appendChild(row);
+      }
+      wrapper.appendChild(diffBox);
+    } else if (card.arguments && Object.keys(card.arguments).length > 0) {
+      const argsPre = doc.createElement('pre');
+      argsPre.className = 'approval-args';
+      argsPre.textContent = JSON.stringify(card.arguments, null, 2);
+      wrapper.appendChild(argsPre);
+    }
+
+    if (card.status === 'pending') {
+      const actions = doc.createElement('div');
+      actions.className = 'approval-actions';
+
+      let confirmCheckbox = null;
+      if (card.requires_double_confirm) {
+        const checkLabel = doc.createElement('label');
+        checkLabel.className = 'approval-double-confirm';
+        confirmCheckbox = doc.createElement('input');
+        confirmCheckbox.type = 'checkbox';
+        confirmCheckbox.className = 'approval-l2-checkbox';
+        const checkText = doc.createElement('span');
+        checkText.textContent = '我已确认此操作会接管设备且仅本次生效，结束后自动释放租约';
+        checkLabel.append(confirmCheckbox, checkText);
+        wrapper.appendChild(checkLabel);
+      }
+
+      const approveBtn = doc.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = card.tier === 'L2' ? 'danger-btn approval-approve-btn' : 'primary-btn approval-approve-btn';
+      approveBtn.textContent = card.requires_double_confirm ? '二次确认执行' : '同意执行';
+      if (confirmCheckbox) {
+        approveBtn.disabled = true;
+        confirmCheckbox.addEventListener('change', () => {
+          approveBtn.disabled = !confirmCheckbox.checked;
+        });
+      }
+      approveBtn.addEventListener('click', () => {
+        onApprove?.(card, { confirmHighRisk: Boolean(confirmCheckbox?.checked) });
+      });
+
+      const rejectBtn = doc.createElement('button');
+      rejectBtn.type = 'button';
+      rejectBtn.className = 'secondary-btn approval-reject-btn';
+      rejectBtn.textContent = '拒绝';
+      rejectBtn.addEventListener('click', () => onReject?.(card));
+
+      actions.append(approveBtn, rejectBtn);
+      wrapper.appendChild(actions);
+    } else if (card.decision_note || card.error) {
+      const note = doc.createElement('div');
+      note.className = 'approval-outcome';
+      note.textContent = card.error ? `错误：${card.error}` : card.decision_note;
+      wrapper.appendChild(note);
+    }
+
+    container.appendChild(wrapper);
+  }
+}

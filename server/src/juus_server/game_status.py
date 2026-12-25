@@ -95,13 +95,25 @@ def format_game_status(context: Mapping[str, Any]) -> str:
 class AzurPilotStatusReader:
     """Fetches one status snapshot per chat turn over AzurPilot's MCP SSE endpoint."""
 
-    def __init__(self, *, url: str, instance: str, timeout_seconds: float = 5.0) -> None:
+    def __init__(
+        self,
+        *,
+        url: str,
+        instance: str,
+        token: str = "",
+        timeout_seconds: float = 5.0,
+    ) -> None:
         self.url = url
         self.instance = instance
+        self.token = token.strip()
         self.timeout_seconds = timeout_seconds
 
     async def _fetch(self) -> dict[str, Any]:
-        async with sse_client(self.url) as streams, ClientSession(*streams) as session:
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else None
+        async with (
+            sse_client(self.url, headers=headers) as streams,
+            ClientSession(*streams) as session,
+        ):
             await session.initialize()
             result = await session.call_tool("azurpilot_get_context", {"instance": self.instance})
         if result.isError or result.structuredContent is None:

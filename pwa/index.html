@@ -83,6 +83,8 @@
 
       <section id="timeline" class="timeline" aria-live="polite" aria-label="消息记录"></section>
 
+      <section id="approval-cards" class="approval-cards hidden" aria-live="polite" aria-label="秘书舰操作确认卡片"></section>
+
       <div id="typing-indicator" class="typing-indicator hidden" aria-live="polite"></div>
 
       <footer class="composer-dock">
@@ -144,8 +146,17 @@
       <div class="modal-body">
         <section class="settings-section">
           <h4>当班秘书舰</h4>
-          <p class="settings-hint">当班秘书舰将置顶显示在会话列表顶部，并作为后续 Stage 3 港区巡检唯一授权单聊角色。</p>
+          <p class="settings-hint">当班秘书舰将置顶显示在会话列表顶部，且仅当班秘书舰在单聊中拥有 AzurPilot MCP 调度权限。</p>
           <div id="secretary-selector" class="secretary-grid"></div>
+        </section>
+
+        <section class="settings-section">
+          <h4>排障模式（L2 高危设备接管）</h4>
+          <p class="settings-hint">默认锁死所有设备点击/滑动/ADB/重启/更新操作。仅在排查挂机故障时临时开启，执行前仍需单次二次确认，结束后自动释放设备租约。</p>
+          <label class="toggle-row" for="troubleshooting-toggle">
+            <input id="troubleshooting-toggle" type="checkbox">
+            <span id="troubleshooting-status">已锁定（默认安全状态）</span>
+          </label>
         </section>
 
         <section class="settings-section">

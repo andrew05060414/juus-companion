@@ -153,6 +153,7 @@ export function createJuusApiClient({ baseUrl = '', fetchImpl = globalThis.fetch
           secretary_character_id:
             data.secretary_character_id || data.secretary?.character_id || null,
           settings: data.settings || {},
+          pending_approvals: Array.isArray(data.pending_approvals) ? data.pending_approvals : [],
         };
       } catch (error) {
         if (error.status !== 404) throw error;
@@ -197,6 +198,7 @@ export function createJuusApiClient({ baseUrl = '', fetchImpl = globalThis.fetch
           settings?.secretary_character_id ||
           null,
         settings: settings || {},
+        pending_approvals: [],
       };
     },
 
@@ -311,6 +313,38 @@ export function createJuusApiClient({ baseUrl = '', fetchImpl = globalThis.fetch
         { path: '/api/settings', method: 'PATCH', body },
         { path: '/api/settings', method: 'PUT', body },
       ]).catch(() => null);
+    },
+
+    async fetchApprovals(conversationId = '') {
+      const suffix = conversationId
+        ? `?conversation_id=${encodeURIComponent(conversationId)}`
+        : '';
+      const payload = await requestWithFallback([
+        `/api/v1/approvals${suffix}`,
+        `/api/approvals${suffix}`,
+      ]).catch(() => []);
+      return Array.isArray(payload) ? payload : payload?.items || [];
+    },
+
+    async approveApproval(approvalId, { confirmHighRisk = false, note = '' } = {}) {
+      const encoded = encodeURIComponent(approvalId);
+      const body = JSON.stringify({
+        confirm_high_risk: Boolean(confirmHighRisk),
+        note: String(note || ''),
+      });
+      return requestWithFallback([
+        { path: `/api/v1/approvals/${encoded}/approve`, method: 'POST', body },
+        { path: `/api/approvals/${encoded}/approve`, method: 'POST', body },
+      ]);
+    },
+
+    async rejectApproval(approvalId, { note = '' } = {}) {
+      const encoded = encodeURIComponent(approvalId);
+      const body = JSON.stringify({ note: String(note || '') });
+      return requestWithFallback([
+        { path: `/api/v1/approvals/${encoded}/reject`, method: 'POST', body },
+        { path: `/api/approvals/${encoded}/reject`, method: 'POST', body },
+      ]);
     },
   };
 }

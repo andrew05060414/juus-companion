@@ -202,6 +202,7 @@ function createFakeDom({ viewportWidth = 1024 } = {}) {
     'btn-close-search',
     'group-members-bar',
     'timeline',
+    'approval-cards',
     'typing-indicator',
     'reply-preview',
     'reply-preview-sender',
@@ -219,6 +220,8 @@ function createFakeDom({ viewportWidth = 1024 } = {}) {
     'group-form-error',
     'settings-modal',
     'secretary-selector',
+    'troubleshooting-toggle',
+    'troubleshooting-status',
     'api-base-input',
     'btn-save-api-base',
     'settings-sync-note',
@@ -226,9 +229,10 @@ function createFakeDom({ viewportWidth = 1024 } = {}) {
     'meta-theme-color',
   ];
   for (const id of ids) {
-    const tag = id.includes('input') ? 'input' : 'div';
+    const tag = id.includes('input') || id.includes('toggle') ? 'input' : 'div';
     const el = new FakeElement(tag);
     el.id = id;
+    if (id.includes('toggle')) el.type = 'checkbox';
     byId.set(id, el);
   }
 
@@ -810,6 +814,136 @@ async function testBootstrapShowsOfflineWhenAllEndpointsFail() {
   );
 }
 
+async function testApprovalCardsAndTroubleshootingToggle() {
+  const env = createFakeDom({ viewportWidth: 1024 });
+  globalThis.document = env.rootDocument;
+  const recordedCalls = [];
+
+  const l1Card = {
+    id: 'apr:l1-demo',
+    request_id: 'req:l1-demo',
+    conversation_id: 'dm:belfast',
+    character_id: 'belfast',
+    tool_name: 'azurpilot_patch_config',
+    tier: 'L1',
+    reason: '切到 13-4 推图',
+    revision: 'rev-42',
+    diff: [{ path: 'Campaign.Name', before: '12-4', after: '13-4' }],
+    requires_double_confirm: false,
+    status: 'pending',
+    created_at: '2030-01-02T03:00:00Z',
+  };
+  const l2Card = {
+    id: 'apr:l2-demo',
+    request_id: 'req:l2-demo',
+    conversation_id: 'dm:belfast',
+    character_id: 'belfast',
+    tool_name: 'azurpilot_click',
+    tier: 'L2',
+    reason: '点掉卡死弹窗',
+    arguments: { x: 100, y: 200 },
+    requires_double_confirm: true,
+    status: 'pending',
+    created_at: '2030-01-02T03:01:00Z',
+  };
+
+  const mockFetch = async (url, options = {}) => {
+    const method = (options.method || 'GET').toUpperCase();
+    const body = options.body ? JSON.parse(options.body) : null;
+    recordedCalls.push({ url, method, body });
+
+    if (url.endsWith('/api/v1/bootstrap')) {
+      return createJsonMockResponse({
+        characters: DEFAULT_CHARACTERS,
+        conversations: [
+          { id: 'dm:belfast', kind: 'direct', title: '贝尔法斯特', character_ids: ['belfast'] },
+        ],
+        secretary: { character_id: 'belfast' },
+        settings: { theme: THEME_LIGHT, troubleshooting_mode: false },
+        pending_approvals: [l1Card, l2Card],
+      });
+    }
+    if (url.includes('/messages')) {
+      return createJsonMockResponse({ items: [] });
+    }
+    if (url.includes('/api/v1/approvals?')) {
+      return createJsonMockResponse([l1Card, l2Card]);
+    }
+    if (url.endsWith('/api/v1/approvals/apr%3Al1-demo/reject')) {
+      return createJsonMockResponse({
+        ...l1Card,
+        status: 'rejected',
+        decision_note: '指挥官已拒绝',
+        decided_at: '2030-01-02T03:02:00Z',
+      });
+    }
+    if (url.endsWith('/api/v1/approvals/apr%3Al2-demo/approve')) {
+      return createJsonMockResponse({
+        ...l2Card,
+        status: 'executed',
+        decision_note: '已由指挥官确认执行',
+        decided_at: '2030-01-02T03:03:00Z',
+      });
+    }
+    if (url.endsWith('/api/v1/settings') && method === 'PATCH') {
+      return createJsonMockResponse({ theme: THEME_LIGHT, ...body });
+    }
+    return createJsonMockResponse({ ok: true });
+  };
+
+  const app = createJuusPwaApp({
+    rootDocument: env.rootDocument,
+    rootWindow: env.rootWindow,
+    fetchImpl: mockFetch,
+    storage: env.storage,
+    sleepImpl: async () => {},
+  });
+  await app.bootstrap();
+
+  const cardsContainer = env.byId.get('approval-cards');
+  assert.equal(cardsContainer.classList.contains('hidden'), false, 'pending approval cards render');
+  assert.ok(cardsContainer.textContent.includes('Campaign.Name'), 'L1 card displays diff key');
+  assert.ok(cardsContainer.textContent.includes('"12-4" → "13-4"'), 'L1 card displays before -> after diff');
+
+  // Reject L1 card
+  const l1CardEl = cardsContainer.querySelectorAll('.approval-card').find((el) => el.dataset.approvalId === 'apr:l1-demo');
+  assert.ok(l1CardEl, 'L1 card element rendered');
+  const rejectBtn = l1CardEl.querySelectorAll('.approval-reject-btn')[0];
+  rejectBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(
+    recordedCalls.some((c) => c.url.includes('apr%3Al1-demo/reject')),
+    'reject button invokes /reject API'
+  );
+
+  // L2 card approve button starts disabled until double-confirm checkbox is checked
+  const l2CardEl = cardsContainer.querySelectorAll('.approval-card').find((el) => el.dataset.approvalId === 'apr:l2-demo');
+  assert.ok(l2CardEl, 'L2 card element rendered');
+  const l2ApproveBtn = l2CardEl.querySelectorAll('.approval-approve-btn')[0];
+  const l2Checkbox = l2CardEl.querySelectorAll('.approval-l2-checkbox')[0];
+  assert.equal(l2ApproveBtn.disabled, true, 'L2 approve button disabled before double confirmation');
+  l2Checkbox.checked = true;
+  l2Checkbox.dispatch('change');
+  assert.equal(l2ApproveBtn.disabled, false, 'L2 approve button enabled after checking box');
+  l2ApproveBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 0));
+  const l2Call = recordedCalls.find((c) => c.url.includes('apr%3Al2-demo/approve'));
+  assert.ok(l2Call, 'L2 approve invokes /approve API');
+  assert.equal(l2Call.body.confirm_high_risk, true, 'L2 approve sends confirm_high_risk=true');
+
+  // Troubleshooting mode toggle persists via PATCH /api/v1/settings
+  const toggle = env.byId.get('troubleshooting-toggle');
+  toggle.checked = true;
+  toggle.dispatch('change');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(
+    recordedCalls.some(
+      (c) => c.url.endsWith('/api/v1/settings') && c.method === 'PATCH' && c.body?.troubleshooting_mode === true
+    ),
+    'troubleshooting toggle persists troubleshooting_mode=true'
+  );
+}
+
 async function main() {
   const cases = [
     ['PWA manifest and shell assets (zero media)', testManifestAndAssetsZeroMedia],
@@ -820,6 +954,7 @@ async function main() {
     ['API client /v1 fallback and conversation filtering', testApiClientFallbackAndConversationFiltering],
     ['Quote reply preserved after reload with missing-target placeholder', testQuoteReplyPreservedAfterReloadAndMissingPlaceholder],
     ['Bootstrap reports offline when all API endpoints fail', testBootstrapShowsOfflineWhenAllEndpointsFail],
+    ['L1/L2 approval cards (diff, reject, double-confirm) & troubleshooting toggle', testApprovalCardsAndTroubleshootingToggle],
   ];
 
   let failed = 0;

@@ -12,14 +12,17 @@ import {
   insertMentionToken,
   isSecretaryConversation,
   markUserMessagesRead,
+  normalizeApproval,
   normalizeConversation,
   normalizeMessage,
   sortConversations,
+  upsertApproval,
   upsertMessage,
 } from './state.js';
 import {
   createAvatarElement,
   createGroupAvatarElement,
+  renderApprovalCards,
   renderConversationList,
   renderSecretaryBanner,
   renderTimeline,
@@ -87,6 +90,7 @@ export function createJuusPwaApp({
     btnCloseSearch: el('#btn-close-search'),
     groupMembersBar: el('#group-members-bar'),
     timeline: el('#timeline'),
+    approvalCards: el('#approval-cards'),
     typingIndicator: el('#typing-indicator'),
     replyPreview: el('#reply-preview'),
     replyPreviewSender: el('#reply-preview-sender'),
@@ -104,6 +108,8 @@ export function createJuusPwaApp({
     groupFormError: el('#group-form-error'),
     settingsModal: el('#settings-modal'),
     secretarySelector: el('#secretary-selector'),
+    troubleshootingToggle: el('#troubleshooting-toggle'),
+    troubleshootingStatus: el('#troubleshooting-status'),
     themeOptions: Array.from(rootDocument.querySelectorAll('.theme-option')),
     apiBaseInput: el('#api-base-input'),
     btnSaveApiBase: el('#btn-save-api-base'),
@@ -330,6 +336,64 @@ export function createJuusPwaApp({
           : '';
       }
     }
+    if (dom.approvalCards) {
+      renderApprovalCards(dom.approvalCards, state, {
+        doc: rootDocument,
+        onApprove: (card, opts) => handleApproveCard(card, opts),
+        onReject: (card) => handleRejectCard(card),
+      });
+    }
+  }
+
+  function recordApproval(rawApproval) {
+    const card = normalizeApproval(rawApproval);
+    if (!card.id || !card.conversation_id) return;
+    const current = state.approvalsByConversation.get(card.conversation_id) || [];
+    state.approvalsByConversation.set(card.conversation_id, upsertApproval(current, card));
+  }
+
+  async function loadApprovals(conversationId) {
+    if (!conversationId || typeof api.fetchApprovals !== 'function') return;
+    const items = await api.fetchApprovals(conversationId);
+    if (Array.isArray(items) && items.length > 0) {
+      for (const item of items) {
+        recordApproval(item);
+      }
+      renderAll();
+    }
+  }
+
+  async function handleApproveCard(card, { confirmHighRisk = false } = {}) {
+    try {
+      const updated = await api.approveApproval(card.id, { confirmHighRisk });
+      recordApproval(updated || { ...card, status: 'executed' });
+      renderAll();
+      showToast(`已同意执行：${card.tool_name}`);
+    } catch (error) {
+      showToast(`执行失败：${error.message}`);
+    }
+  }
+
+  async function handleRejectCard(card) {
+    try {
+      const updated = await api.rejectApproval(card.id, { note: '指挥官已拒绝' });
+      recordApproval(updated || { ...card, status: 'rejected' });
+      renderAll();
+      showToast(`已拒绝：${card.tool_name}`);
+    } catch (error) {
+      showToast(`拒绝失败：${error.message}`);
+    }
+  }
+
+  function syncTroubleshootingUi() {
+    if (dom.troubleshootingToggle) {
+      dom.troubleshootingToggle.checked = Boolean(state.troubleshootingMode);
+    }
+    if (dom.troubleshootingStatus) {
+      dom.troubleshootingStatus.textContent = state.troubleshootingMode
+        ? '已解锁排障模式（L2 仍需单次二次确认）'
+        : '已锁定（默认安全状态）';
+    }
   }
 
   function hideMentionPicker() {
@@ -457,6 +521,7 @@ export function createJuusPwaApp({
     renderAll();
     api.markConversationRead(conversationId);
     await loadMessages(conversationId);
+    await loadApprovals(conversationId);
   }
 
   async function bootstrap() {
@@ -479,6 +544,13 @@ export function createJuusPwaApp({
       }
       if (data.settings?.theme) {
         applyTheme(data.settings.theme);
+      }
+      state.troubleshootingMode = Boolean(data.settings?.troubleshooting_mode);
+      syncTroubleshootingUi();
+      if (Array.isArray(data.pending_approvals)) {
+        for (const item of data.pending_approvals) {
+          recordApproval(item);
+        }
       }
       const combined = ensureDirectConversations(data.conversations || [], state.characters);
       state.conversations = sortConversations(combined, state.secretaryCharacterId);
@@ -660,6 +732,13 @@ export function createJuusPwaApp({
             return;
           }
 
+          if (eventName === 'approval_requested' || eventName === 'approval_updated') {
+            const approval = data.approval || data;
+            recordApproval(approval);
+            renderAll();
+            return;
+          }
+
           if (eventName === 'done' || eventName === 'turn_done') {
             state.typingByConversation.delete(targetConversationId);
             const batch = Array.isArray(data.messages)
@@ -796,6 +875,7 @@ export function createJuusPwaApp({
 
   function openSettingsModal() {
     if (!dom.settingsModal || !dom.secretarySelector) return;
+    syncTroubleshootingUi();
     dom.secretarySelector.innerHTML = '';
     for (const character of state.characters) {
       const btn = rootDocument.createElement('button');
@@ -928,6 +1008,18 @@ export function createJuusPwaApp({
         api.updateSettings({ theme: choice });
       });
     }
+
+    dom.troubleshootingToggle?.addEventListener('change', async () => {
+      const enabled = Boolean(dom.troubleshootingToggle.checked);
+      state.troubleshootingMode = enabled;
+      syncTroubleshootingUi();
+      const updated = await api.updateSettings({ troubleshooting_mode: enabled });
+      if (updated && typeof updated.troubleshooting_mode === 'boolean') {
+        state.troubleshootingMode = updated.troubleshooting_mode;
+        syncTroubleshootingUi();
+      }
+      showToast(enabled ? '已开启排障模式（L2 操作仍需二次确认）' : '已关闭并锁定 L2 设备接管');
+    });
 
     dom.btnSaveApiBase?.addEventListener('click', async () => {
       const nextUrl = String(dom.apiBaseInput?.value || '').trim();

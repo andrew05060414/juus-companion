@@ -301,7 +301,7 @@ def test_pwa_frontend_node_regression_suite() -> None:
         check=False,
     )
     assert result.returncode == 0, f"PWA JS regression failed:\n{result.stdout}\n{result.stderr}"
-    assert "Summary: 8/8 passed" in result.stdout
+    assert "Summary: 9/9 passed" in result.stdout
 
 
 def test_pwa_e2e_against_real_sqlite_sse_http_server_and_reload(tmp_path: Path) -> None:
