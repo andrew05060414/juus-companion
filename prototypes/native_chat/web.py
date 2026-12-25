@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from juus_server.bubbles import BUBBLE_TAG_RE
 
 from .engine import EngineError, EngineReply, LocalChatEngine
+from .proactive import ProactiveError, ProactiveScheduler, ProactiveTicker
 
 _STATIC = Path(__file__).resolve().parent / "static"
 
@@ -28,6 +29,10 @@ def _jsonable(value):
             "bubbles": [
                 {"kind": bubble.kind, "text": bubble.text, "media_id": bubble.media_id}
                 for bubble in value.bubbles
+            ],
+            "recalled": [
+                {"source_id": hit.source_id, "at": hit.at, "text": hit.text}
+                for hit in value.recalled
             ],
         }
     if isinstance(value, EngineError):
@@ -50,6 +55,8 @@ def _history_rows(rows):
         if row["role"] == "assistant":
             item["bubbles"] = BUBBLE_TAG_RE.findall(row["content"])
             item["model_id"] = row.get("model_id", "")
+            if row.get("proactive") or str(row.get("id", "")).startswith("p-"):
+                item["proactive"] = row.get("proactive", True)
         else:
             item["text"] = row["content"]
         output.append(item)
@@ -57,9 +64,17 @@ def _history_rows(rows):
 
 
 class NativeChatHTTPServer(ThreadingHTTPServer):
-    def __init__(self, address, engine: LocalChatEngine):
+    def __init__(
+        self, address, engine: LocalChatEngine, scheduler: ProactiveScheduler | None = None
+    ):
         super().__init__(address, NativeChatHandler)
         self.engine = engine
+        self.scheduler = scheduler
+
+    def require_scheduler(self) -> ProactiveScheduler:
+        if self.scheduler is None:
+            raise ProactiveError("主动发言没有启用")
+        return self.scheduler
 
 
 class RejectedWriteRequest(PermissionError):
@@ -99,6 +114,19 @@ class NativeChatHandler(BaseHTTPRequestHandler):
                 {"items": _history_rows(self.server.engine.history(character_id, model_id))}
             )
             return
+        if parsed.path == "/api/proactive":
+            scheduler = self.server.scheduler
+            if scheduler is None:
+                self._send_json({"available": False})
+                return
+            self._send_json(
+                {
+                    "available": True,
+                    "settings": scheduler.settings(),
+                    "jobs": [_job_row(job) for job in scheduler.store.recent()],
+                }
+            )
+            return
         self.send_error(404)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
@@ -112,6 +140,7 @@ class NativeChatHandler(BaseHTTPRequestHandler):
                     model_id=str(payload.get("model_id", "")),
                     user_text=str(payload.get("message", "")),
                     include_context=bool(payload.get("include_context")),
+                    include_memory=bool(payload.get("include_memory", True)),
                 )
                 self._send_json({"reply": _jsonable(reply)})
                 return
@@ -121,16 +150,49 @@ class NativeChatHandler(BaseHTTPRequestHandler):
                     user_text=str(payload.get("message", "")),
                     include_context=bool(payload.get("include_context")),
                     base_model_id=str(payload.get("model_id", "")) or None,
+                    include_memory=bool(payload.get("include_memory", True)),
                 )
                 self._send_json(
                     {"results": {key: _jsonable(value) for key, value in results.items()}}
                 )
+                return
+            if parsed.path.startswith("/api/proactive/"):
+                self._send_json(self._proactive(parsed.path, payload))
                 return
             self.send_error(404)
         except RejectedWriteRequest as exc:
             self._send_json({"error": str(exc)}, status=403)
         except Exception as exc:
             self._send_json({"error": str(exc)}, status=400)
+
+    def _proactive(self, path: str, payload: dict) -> dict:
+        scheduler = self.server.require_scheduler()
+        if path == "/api/proactive/settings":
+            scheduler.set_enabled(
+                str(payload.get("character_id", "")), bool(payload.get("enabled"))
+            )
+            return {"settings": scheduler.settings()}
+        if path == "/api/proactive/schedule":
+            job = scheduler.schedule(
+                request_key=str(payload.get("request_key", "")),
+                character_id=str(payload.get("character_id", "")),
+                model_id=str(payload.get("model_id", "")),
+                trigger_type=str(payload.get("trigger_type", "greeting")),
+                note=str(payload.get("note", "")),
+                delay_seconds=int(payload.get("delay_seconds", 0)),
+            )
+            return {"job": _job_row(job)}
+        if path == "/api/proactive/cancel":
+            return {"cancelled": scheduler.cancel(str(payload.get("job_id", "")))}
+        if path == "/api/proactive/pending":
+            # POST because handing out is counted in the ledger.
+            return {"items": scheduler.hand_out()}
+        if path == "/api/proactive/ack":
+            ids = payload.get("message_ids", [])
+            if not isinstance(ids, list):
+                raise ValueError("message_ids must be a list")
+            return {"acked": scheduler.ack(ids)}
+        raise ValueError(f"unknown proactive action: {path}")
 
     def log_message(self, format: str, *args) -> None:
         del format, args
@@ -188,8 +250,37 @@ class NativeChatHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def serve(engine: LocalChatEngine, *, host: str, port: int, open_browser: bool = False) -> None:
-    server = NativeChatHTTPServer((host, port), engine)
+def _job_row(job: dict) -> dict:
+    return {
+        key: job[key]
+        for key in (
+            "id",
+            "character_id",
+            "model_id",
+            "trigger_type",
+            "note",
+            "due_at",
+            "state",
+            "attempts",
+            "last_error",
+            "message_id",
+            "deliveries",
+        )
+    }
+
+
+def serve(
+    engine: LocalChatEngine,
+    *,
+    host: str,
+    port: int,
+    open_browser: bool = False,
+    scheduler: ProactiveScheduler | None = None,
+) -> None:
+    server = NativeChatHTTPServer((host, port), engine, scheduler)
+    ticker = ProactiveTicker(scheduler) if scheduler is not None else None
+    if ticker is not None:
+        ticker.start()
     url = f"http://{host}:{server.server_port}/"
     print(f"啾信本地试聊原型：{url}", flush=True)
     if open_browser:
@@ -197,4 +288,6 @@ def serve(engine: LocalChatEngine, *, host: str, port: int, open_browser: bool =
     try:
         server.serve_forever()
     finally:
+        if ticker is not None:
+            ticker.stop()
         server.server_close()
